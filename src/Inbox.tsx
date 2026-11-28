@@ -14,6 +14,7 @@ import {
   CheckCheck,
   Circle,
   Download,
+  ExternalLink,
   Info,
   MessageCircle,
   MoreVertical,
@@ -708,10 +709,23 @@ export default function Inbox({
           <i />
           <span>WhatsApp</span>
         </div>
-        <button type="button" className="inbox-exit" onClick={onExit}>
-          <ArrowUpLeft size={17} />
-          <span>Voltar ao CRM</span>
-        </button>
+        <div className="inbox-topbar-actions">
+          <a
+            className="inbox-open-web"
+            href="https://web.whatsapp.com/"
+            target="_blank"
+            rel="noopener noreferrer"
+            aria-label="Abrir WhatsApp Web em outra aba"
+            title="Abrir WhatsApp Web em outra aba"
+          >
+            <ExternalLink size={16} aria-hidden="true" />
+            <span>WhatsApp Web</span>
+          </a>
+          <button type="button" className="inbox-exit" onClick={onExit} aria-label="Voltar ao CRM" title="Voltar ao CRM">
+            <ArrowUpLeft size={17} />
+            <span>Voltar ao CRM</span>
+          </button>
+        </div>
       </div>
       <section
         ref={shellRef}
