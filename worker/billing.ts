@@ -122,7 +122,7 @@ async function createInfinitePayLink(
     return null
   }
 
-  const data = await response.json<Record<string, unknown>>().catch(() => ({}))
+  const data: Record<string, unknown> = await response.json<Record<string, unknown>>().catch(() => ({}))
 
   const url = [data.url, data.checkout_url, data.link, data.link_url].find(
     (v): v is string => typeof v === "string" && v.startsWith("https://"),

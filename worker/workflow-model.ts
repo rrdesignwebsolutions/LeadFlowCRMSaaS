@@ -25,6 +25,8 @@ const kinds: Record<WorkflowNodeType, Set<string>> = {
     "is_priority",
     "human_requested",
     "has_follow_up",
+    "first_message",
+    "menu_choice",
   ]),
   action: new Set([
     "send_message",
@@ -34,6 +36,8 @@ const kinds: Record<WorkflowNodeType, Set<string>> = {
     "assign_to_human",
     "reply_with_ai",
     "stop",
+    "send_list",
+    "send_catalog",
   ]),
 }
 
@@ -80,6 +84,27 @@ export function validateWorkflowDefinition(
       return { error: `Tipo de nó não suportado: ${kind || "desconhecido"}.` }
     if (JSON.stringify(config).length > 5000)
       return { error: "A configuração de um nó excede o limite permitido." }
+    if (type === "action" && kind === "send_list") {
+      const rows = config.rows
+      if (typeof config.text !== "string" || !config.text.trim() || config.text.length > 1024 ||
+          typeof config.button !== "string" || !config.button.trim() || config.button.length > 20 ||
+          !Array.isArray(rows) || rows.length < 1 || rows.length > 10)
+        return { error: "Configure o texto, o botão e até 10 opções do menu." }
+      const rowIds = new Set<string>()
+      for (const row of rows) {
+        if (!row || typeof row !== "object" || Array.isArray(row))
+          return { error: "Opção de menu inválida." }
+        const option = row as Record<string, unknown>
+        if (typeof option.id !== "string" || !/^[\w-]{1,60}$/.test(option.id) ||
+            rowIds.has(option.id) || typeof option.title !== "string" ||
+            !option.title.trim() || option.title.length > 24)
+          return { error: "As opções do menu precisam ter IDs únicos e títulos de até 24 caracteres." }
+        rowIds.add(option.id)
+      }
+    }
+    if (type === "condition" && kind === "menu_choice" &&
+        (typeof config.choice !== "string" || !/^[\w-]{1,60}$/.test(config.choice)))
+      return { error: "Escolha um identificador válido para a opção do menu." }
     if (type === "action" && kind === "update_lead") {
       if (
         config.status !== undefined &&
@@ -132,6 +157,14 @@ export function validateWorkflowDefinition(
   const triggers = nodes.filter((node) => node.type === "trigger")
   if (triggers.length !== 1)
     return { error: "Cada fluxo precisa ter exatamente um gatilho." }
+  if (triggers[0]!.config.workflowManagesWelcome !== undefined &&
+      typeof triggers[0]!.config.workflowManagesWelcome !== "boolean")
+    return { error: "A configuração de saudação do fluxo deve ser verdadeira ou falsa." }
+  if (triggers[0]!.config.workflowManagesWelcome === true &&
+      (triggers[0]!.kind !== "message_received" ||
+        !nodes.some((node) => node.type === "action" && node.kind === "send_list") ||
+        !nodes.some((node) => node.type === "condition" && node.kind === "first_message")))
+    return { error: "Para substituir a saudação inicial, use o gatilho de mensagem, a condição de primeiro contato e uma ação de menu." }
   const edges: WorkflowEdge[] = []
   const edgeIds = new Set<string>()
   for (const rawEdge of raw.edges) {
@@ -158,7 +191,7 @@ export function validateWorkflowDefinition(
       id,
       source,
       target,
-      ...(sourceHandle ? { sourceHandle } : {}),
+      ...(sourceHandle === "true" || sourceHandle === "false" ? { sourceHandle } : {}),
     })
   }
 
@@ -244,5 +277,56 @@ export const DEFAULT_WORKFLOW: WorkflowDefinition = {
       target: "standard-ai",
       sourceHandle: "false",
     },
+  ],
+}
+
+const gooChoices = [
+  { id: "goo-modelos", title: "Conhecer modelos", label: "Modelos e catálogo" },
+  { id: "goo-precos", title: "Preços e pagamento", label: "Preços e pagamento" },
+  { id: "goo-financiamento", title: "Financiamento", label: "Financiamento" },
+  { id: "goo-assistencia", title: "Assistência e garantia", label: "Assistência e garantia" },
+  { id: "goo-pecas", title: "Peças e acessórios", label: "Peças e acessórios" },
+  { id: "goo-duvidas", title: "Outras dúvidas", label: "Outras dúvidas" },
+  { id: "goo-equipe", title: "Falar com equipe", label: "Pedido de atendimento humano" },
+] as const
+
+export const GOO_THEO_WORKFLOW: WorkflowDefinition = {
+  nodes: [
+    { id: "entrada", type: "trigger", kind: "message_received", config: { workflowManagesWelcome: true }, position: { x: 620, y: 80 } },
+    { id: "primeiro-contato", type: "condition", kind: "first_message", config: { customLabel: "Primeiro contato?" }, position: { x: 620, y: 260 } },
+    { id: "menu-inicial", type: "action", kind: "send_list", config: {
+      customLabel: "Saudação e menu",
+      text: "Olá! Sou Theo, assistente virtual da GoO Elétricos. 😊 Como posso ajudar? Escolha uma opção ou escreva sua dúvida.",
+      button: "Ver opções",
+      rows: gooChoices.map(({ id, title }) => ({ id, title })),
+    }, position: { x: 200, y: 460 } },
+    { id: "resposta-inicial", type: "action", kind: "reply_with_ai", config: { customLabel: "Theo: responder a primeira mensagem", continueAfterSend: true }, position: { x: 200, y: 650 } },
+    ...gooChoices.map((choice, index): WorkflowNode => ({
+      id: `condicao-${index}`, type: "condition", kind: "menu_choice",
+      config: { choice: choice.id, customLabel: choice.label },
+      position: { x: 900, y: 460 + index * 190 },
+    })),
+    ...gooChoices.slice(0, -1).map((choice, index): WorkflowNode => ({
+      id: `resposta-${index}`, type: "action",
+      kind: index === 0 ? "send_catalog" : "reply_with_ai",
+      config: { customLabel: index === 0 ? "Enviar catálogo completo" : `Theo: ${choice.label}` },
+      position: { x: 1450, y: 460 + index * 190 },
+    })),
+    { id: "aviso-catalogo", type: "action", kind: "send_message", config: { text: "Vou enviar o catálogo completo para você conhecer os modelos. Se tiver alguma dúvida, estou à disposição!", customLabel: "Avisar envio do catálogo" }, position: { x: 1200, y: 460 } },
+    { id: "aviso-humano", type: "action", kind: "send_message", config: { text: "Entendi! Vou avisar a equipe para ajudar você.", customLabel: "Confirmar solicitação" }, position: { x: 1950, y: 1600 } },
+    { id: "atendimento-humano", type: "action", kind: "assign_to_human", config: { customLabel: "Solicitar equipe", pauseAI: true }, position: { x: 2300, y: 1600 } },
+    { id: "texto-livre", type: "action", kind: "reply_with_ai", config: { customLabel: "Theo: dúvidas em texto livre" }, position: { x: 900, y: 1790 } },
+  ],
+  edges: [
+    { id: "entrada-primeiro", source: "entrada", target: "primeiro-contato" },
+    { id: "primeiro-menu", source: "primeiro-contato", target: "menu-inicial", sourceHandle: "true" },
+    { id: "menu-resposta-inicial", source: "menu-inicial", target: "resposta-inicial" },
+    { id: "primeiro-opcoes", source: "primeiro-contato", target: "condicao-0", sourceHandle: "false" },
+    ...gooChoices.flatMap((_, index): WorkflowEdge[] => [
+      { id: `sim-${index}`, source: `condicao-${index}`, target: index === 6 ? "aviso-humano" : index === 0 ? "aviso-catalogo" : `resposta-${index}`, sourceHandle: "true" },
+      { id: `nao-${index}`, source: `condicao-${index}`, target: index === 6 ? "texto-livre" : `condicao-${index + 1}`, sourceHandle: "false" },
+    ]),
+    { id: "humano-aviso", source: "aviso-humano", target: "atendimento-humano" },
+    { id: "aviso-enviar", source: "aviso-catalogo", target: "resposta-0" },
   ],
 }

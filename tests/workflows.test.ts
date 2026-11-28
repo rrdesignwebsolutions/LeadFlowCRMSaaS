@@ -5,10 +5,12 @@ import { describe, expect, it } from "vitest"
 import type { Env, Session } from "../worker/index"
 import {
   executeInboundWorkflows,
+  hasActiveMenuWorkflow,
   workflowRoutes,
 } from "../worker/workflows"
 import {
   DEFAULT_WORKFLOW,
+  GOO_THEO_WORKFLOW,
   validateWorkflowDefinition,
 } from "../worker/workflow-model"
 
@@ -79,6 +81,16 @@ function setup() {
 }
 
 describe("validação de fluxos", () => {
+  it("valida os limites e a unicidade das opções do menu", () => {
+    const definition = structuredClone(GOO_THEO_WORKFLOW)
+    const menu = definition.nodes.find((node) => node.kind === "send_list")!
+    menu.config.rows = [{ id: "duplicado", title: "Um" }, { id: "duplicado", title: "Dois" }]
+    expect(validateWorkflowDefinition(definition).error).toContain("únicos")
+    menu.config.rows = Array.from({ length: 11 }, (_, i) => ({ id: `id-${i}`, title: "Opção" }))
+    expect(validateWorkflowDefinition(definition).error).toContain("10 opções")
+    menu.config.rows = [{ id: "id", title: "x".repeat(25) }]
+    expect(validateWorkflowDefinition(definition).error).toContain("24 caracteres")
+  })
   it("aceita o gatilho inicial e rejeita ciclos, nós desconectados e condições incompletas", () => {
     expect(validateWorkflowDefinition(DEFAULT_WORKFLOW).definition).toBeTruthy()
     expect(
@@ -118,6 +130,110 @@ describe("validação de fluxos", () => {
 })
 
 describe("API de fluxos", () => {
+  it("substitui a saudação anterior apenas com opt-in no fluxo ativo da empresa", async () => {
+    const { db, env } = setup()
+    const noOptIn = structuredClone(GOO_THEO_WORKFLOW)
+    noOptIn.nodes[0]!.config.workflowManagesWelcome = false
+    const insert = db.prepare("INSERT INTO workflows(id,organization_id,name,status,draft_json,published_json) VALUES(?,?,?,?,?,?)")
+    insert.run("old", "org", "Menu", "active", JSON.stringify(noOptIn), JSON.stringify(noOptIn))
+    insert.run("other-flow", "other", "Outro", "active", JSON.stringify(GOO_THEO_WORKFLOW), JSON.stringify(GOO_THEO_WORKFLOW))
+    expect(await hasActiveMenuWorkflow(env, "org")).toBe(false)
+    expect(await hasActiveMenuWorkflow(env, "other")).toBe(true)
+    insert.run("draft", "org", "Rascunho", "draft", JSON.stringify(GOO_THEO_WORKFLOW), null)
+    expect(await hasActiveMenuWorkflow(env, "org")).toBe(false)
+    db.prepare("UPDATE workflows SET status='active',published_json=draft_json WHERE id='draft'").run()
+    expect(await hasActiveMenuWorkflow(env, "org")).toBe(true)
+    db.close()
+  })
+
+  it("encaminha pedidos explícitos de vendedor à IA sem bloquear com o menu", async () => {
+    const { db, env } = setup()
+    env.OPENAI_API_KEY = "test"
+    db.exec("INSERT INTO ai_settings(organization_id,enabled) VALUES('org',1)")
+    db.prepare("INSERT INTO workflows(id,organization_id,name,status,draft_json,published_json) VALUES('goo','org','Theo','active',?,?)")
+      .run(JSON.stringify(GOO_THEO_WORKFLOW), JSON.stringify(GOO_THEO_WORKFLOW))
+    db.exec("UPDATE messages SET body='Quero vendedor' WHERE id='message'")
+    let menus = 0
+    const outcome = await executeInboundWorkflows(env, "org", "conversation", "inbound-1", {
+      async sendMessage() {},
+      async sendList() { menus++ },
+      async sendCatalog() {},
+    })
+    expect(menus).toBe(0)
+    expect(outcome).toMatchObject({ matched: true, sentMessage: false })
+    db.close()
+  })
+
+  it("não executa o menu de boas-vindas sem IA habilitada ou sem os recursos de envio", async () => {
+    const { db, env } = setup()
+    db.prepare("INSERT INTO workflows(id,organization_id,name,status,draft_json,published_json) VALUES('goo','org','Theo','active',?,?)")
+      .run(JSON.stringify(GOO_THEO_WORKFLOW), JSON.stringify(GOO_THEO_WORKFLOW))
+    let messages = 0
+    const baseHooks = { async sendMessage() { messages++ } }
+    const fullHooks = { ...baseHooks, async sendList() { messages++ }, async sendCatalog() { messages++ } }
+    expect(await executeInboundWorkflows(env, "org", "conversation", "inbound-1", fullHooks)).toMatchObject({ matched: false })
+    db.exec("INSERT INTO ai_settings(organization_id,enabled) VALUES('org',1)")
+    env.OPENAI_API_KEY = "test"
+    expect(await executeInboundWorkflows(env, "org", "conversation", "inbound-1", baseHooks)).toMatchObject({ matched: false })
+    expect(messages).toBe(0)
+    expect(db.prepare("SELECT COUNT(*) AS count FROM workflow_runs").get()).toMatchObject({ count: 0 })
+    db.close()
+  })
+
+  it("não interpreta um identificador digitado como resposta interativa", async () => {
+    const { db, env } = setup()
+    db.exec("INSERT INTO ai_settings(organization_id,enabled) VALUES('org',1)")
+    env.OPENAI_API_KEY = "test"
+    db.prepare("INSERT INTO workflows(id,organization_id,name,status,draft_json,published_json) VALUES('goo','org','Theo','active',?,?)")
+      .run(JSON.stringify(GOO_THEO_WORKFLOW), JSON.stringify(GOO_THEO_WORKFLOW))
+    db.exec(`INSERT INTO messages(id,organization_id,conversation_id,external_id,direction,type,body,status)
+      VALUES('second','org','conversation','second','inbound','text','goo-modelos','received')`)
+    let catalogs = 0
+    await executeInboundWorkflows(env, "org", "conversation", "second", {
+      async sendMessage() {},
+      async sendList() {},
+      async sendCatalog() { catalogs++ },
+    })
+    expect(catalogs).toBe(0)
+    db.close()
+  })
+  it("simula o fluxo Theo e encaminha para IA sem enviar mensagens nem publicar o rascunho", async () => {
+    const { db, env, call } = setup()
+    const definition = {
+      nodes: [
+        { id: "nova-mensagem", type: "trigger", kind: "message_received", config: {}, position: { x: 560, y: 100 } },
+        { id: "responder-com-theo", type: "action", kind: "reply_with_ai", config: {}, position: { x: 560, y: 300 } },
+      ],
+      edges: [{ id: "mensagem-para-theo", source: "nova-mensagem", target: "responder-com-theo" }],
+    }
+    db.prepare("INSERT INTO workflows(id,organization_id,name,status,draft_json) VALUES(?,?,?,?,?)")
+      .run("theo", "org", "Theo - Atendimento e catálogo", "draft", JSON.stringify(definition))
+
+    for (const message of ["Olá", "Quais modelos vocês têm?", "Como funciona o financiamento?"]) {
+      const response = await call("/theo/test", "POST", { message })
+      expect(response?.status).toBe(200)
+      expect(await response?.json()).toMatchObject({
+        mode: "simulation",
+        sideEffects: false,
+        matched: true,
+        steps: [
+          { id: "nova-mensagem", kind: "message_received" },
+          { id: "responder-com-theo", kind: "reply_with_ai" },
+        ],
+      })
+    }
+    let sent = 0
+    const outcome = await executeInboundWorkflows(env, "org", "conversation", "inbound-1", {
+      async sendMessage() { sent++ },
+    })
+    expect(outcome).toMatchObject({ matched: false, sentMessage: false })
+    expect(sent).toBe(0)
+    expect(db.prepare("SELECT status,version FROM workflows WHERE id='theo'").get())
+      .toMatchObject({ status: "draft", version: 0 })
+    expect(db.prepare("SELECT COUNT(*) count FROM workflow_runs").get()).toMatchObject({ count: 0 })
+    db.close()
+  })
+
   it("cria o modelo VIP inicial apenas quando a organização ainda não tem fluxos", async () => {
     const { db, call } = setup()
 
@@ -189,6 +305,53 @@ describe("API de fluxos", () => {
 })
 
 describe("execução de fluxos", () => {
+  it("encaminha cada opção do menu GoO e não reenvia o menu após o primeiro contato", async () => {
+    const { db, env, call } = setup()
+    expect(validateWorkflowDefinition(GOO_THEO_WORKFLOW).error).toBeUndefined()
+    db.prepare("INSERT INTO ai_settings(organization_id,enabled,assistant_name) VALUES('org',1,'Theo')").run()
+    env.OPENAI_API_KEY = "test"
+    const definition = JSON.stringify(GOO_THEO_WORKFLOW)
+    db.prepare("INSERT INTO workflows(id,organization_id,name,status,draft_json,published_json,version) VALUES('goo','org','GoO','active',?,?,1)")
+      .run(definition, definition)
+    const messages: string[] = []
+    let menus = 0
+    let catalogs = 0
+    const hooks = {
+      async sendMessage(text: string) { messages.push(text) },
+      async sendList(text: string, list: { button: string; rows: Array<{ id: string; title: string }> }) {
+        expect(text).toContain("Theo")
+        expect(list.rows).toHaveLength(7)
+        menus++
+      },
+      async sendCatalog() { catalogs++ },
+    }
+    const initial = await executeInboundWorkflows(env, "org", "conversation", "inbound-1", hooks)
+    expect(initial).toMatchObject({ sentMessage: true, continueAfterSend: true })
+    expect(menus).toBe(1)
+    expect(catalogs).toBe(0)
+    await executeInboundWorkflows(env, "org", "conversation", "inbound-1", hooks)
+    expect(menus).toBe(1)
+
+    for (const [index, choice] of ["goo-modelos", "goo-precos", "goo-financiamento", "goo-assistencia", "goo-pecas", "goo-duvidas", "goo-equipe"].entries()) {
+      const externalId = `choice-${index}`
+      db.prepare(`INSERT INTO messages(id,organization_id,conversation_id,external_id,direction,type,body,status,context_json)
+        VALUES(?, 'org','conversation',?,'inbound','interactive',?,'received',?)`)
+        .run(externalId, externalId, choice, JSON.stringify({ interactive_reply_id: choice }))
+      const simulation = await call("/goo/test", "POST", { message: choice, menuChoice: choice })
+      const preview = await simulation?.json()
+      expect(preview.steps.some((step: { id: string }) =>
+        step.id === (index === 0 ? "resposta-0" : index === 6 ? "atendimento-humano" : `resposta-${index}`))).toBe(true)
+      const outcome = await executeInboundWorkflows(env, "org", "conversation", externalId, hooks)
+      expect(outcome.matched).toBe(true)
+      expect(menus).toBe(1)
+      expect(catalogs).toBe(index === 0 ? 1 : 1)
+    }
+    expect(messages.some((text) => text.includes("catálogo completo"))).toBe(true)
+    expect(db.prepare("SELECT ai_state, human_requested_at FROM conversations WHERE id='conversation'").get())
+      .toMatchObject({ ai_state: "HUMANO", human_requested_at: expect.any(String) })
+    db.close()
+  })
+
   it("envia uma mensagem aceita uma única vez para a mesma mensagem de entrada", async () => {
     const { db, env } = setup()
     const definition = {

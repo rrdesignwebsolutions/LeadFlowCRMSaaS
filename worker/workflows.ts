@@ -38,10 +38,14 @@ type RuntimeContext = {
   contactName: string | null
   aiState: string
   assignedTo: string | null
+  firstMessage: boolean
+  menuChoice: string | null
 }
 
 export type WorkflowHooks = {
   sendMessage: (text: string, idempotencyKey: string) => Promise<void>
+  sendList?: (text: string, list: { button: string; rows: Array<{ id: string; title: string }> }, idempotencyKey: string) => Promise<void>
+  sendCatalog?: () => Promise<void>
 }
 
 const parse = (value: string): WorkflowDefinition | null => {
@@ -51,6 +55,17 @@ const parse = (value: string): WorkflowDefinition | null => {
   } catch {
     return null
   }
+}
+
+export async function hasActiveMenuWorkflow(env: Env, organizationId: string) {
+  const rows = await env.DB.prepare(
+    "SELECT published_json FROM workflows WHERE organization_id=? AND status='active' AND published_json IS NOT NULL",
+  ).bind(organizationId).all<{ published_json: string }>()
+  return rows.results.some((row) => {
+    const nodes = parse(row.published_json)?.nodes ?? []
+    return nodes.some((node) => node.type === "trigger" && node.config.workflowManagesWelcome === true) &&
+      nodes.some((node) => node.kind === "send_list")
+  })
 }
 
 const asText = (value: unknown, max: number) =>
@@ -80,6 +95,13 @@ function conditionMatches(node: WorkflowNode, context: RuntimeContext) {
   if (node.kind === "is_priority") return context.priority
   if (node.kind === "human_requested") return context.humanRequested
   if (node.kind === "has_follow_up") return context.hasFollowUp
+  if (node.kind === "first_message") {
+    const text = context.message.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase()
+    const asksHuman = /\b(humano|pessoa|atendente|vendedor|vendedora)\b/.test(text) ||
+      /\b(falar|conversar|atendimento)\b.{0,35}\bequipe\b/.test(text)
+    return context.firstMessage && !context.humanRequested && !asksHuman
+  }
+  if (node.kind === "menu_choice") return context.menuChoice === node.config.choice
   return false
 }
 
@@ -100,7 +122,11 @@ async function loadRuntimeContext(
   inboundExternalId: string,
 ): Promise<RuntimeContext | null> {
   const row = await env.DB.prepare(
-    `SELECT m.body message,m.type messageType,l.status leadStatus,c.priority,
+    `SELECT m.body message,m.type messageType,m.context_json contextJson,
+       (SELECT first.external_id FROM messages first WHERE first.organization_id=m.organization_id
+        AND first.conversation_id=m.conversation_id AND first.direction='inbound'
+        ORDER BY COALESCE(first.external_created_at,strftime('%Y-%m-%dT%H:%M:%fZ',first.created_at)),first.rowid LIMIT 1) firstInbound,
+       l.status leadStatus,c.priority,
        c.human_requested_at humanRequestedAt,l.follow_up_at followUpAt,ct.name contactName,
        c.ai_state aiState,c.assigned_to assignedTo
      FROM messages m
@@ -114,6 +140,8 @@ async function loadRuntimeContext(
     .first<{
       message: string | null
       messageType: string
+      contextJson: string | null
+      firstInbound: string | null
       leadStatus: string
       priority: number
       humanRequestedAt: string | null
@@ -123,6 +151,17 @@ async function loadRuntimeContext(
       assignedTo: string | null
     }>()
   if (!row || row.aiState === "HUMANO" || row.assignedTo) return null
+  let menuChoice: string | null = null
+  if (row.messageType === "interactive" && row.contextJson) {
+    try {
+      const context: unknown = JSON.parse(row.contextJson)
+      if (context && typeof context === "object" && "interactive_reply_id" in context &&
+          typeof context.interactive_reply_id === "string")
+        menuChoice = context.interactive_reply_id
+    } catch (error) {
+      console.warn("workflow_invalid_message_context", { conversationId, error })
+    }
+  }
   return {
     message: row.message ?? "",
     messageType: row.messageType,
@@ -133,6 +172,8 @@ async function loadRuntimeContext(
     contactName: row.contactName,
     aiState: row.aiState,
     assignedTo: row.assignedTo,
+    firstMessage: row.firstInbound === inboundExternalId,
+    menuChoice,
   }
 }
 
@@ -251,6 +292,7 @@ async function executeWorkflow(
   let sentMessage = false
   let assignedHuman = false
   let reachedAI = false
+  let continueAfterSend = false
   let count = 0
 
   try {
@@ -262,6 +304,9 @@ async function executeWorkflow(
         .bind(organizationId, runId, node.id)
         .first<{ status: string }>()
       if (prior?.status === "completed") {
+        if (node.kind === "send_message" || node.kind === "send_list" || node.kind === "send_catalog") sentMessage = true
+        if (node.kind === "reply_with_ai") reachedAI = true
+        if (node.kind === "reply_with_ai" && node.config.continueAfterSend === true) continueAfterSend = true
         const condition = node.type === "condition"
           ? await env.DB.prepare(
               `SELECT details_json FROM workflow_run_steps
@@ -299,6 +344,19 @@ async function executeWorkflow(
         await writeStep(env, organizationId, runId, node, "completed", {
           accepted: true,
         })
+      } else if (node.kind === "send_list") {
+        if (!hooks.sendList) throw new Error("Envio de menu interativo indisponível.")
+        const rows = node.config.rows as Array<{ id: string; title: string }>
+        await hooks.sendList(interpolate(asText(node.config.text, 1024), context), {
+          button: asText(node.config.button, 20), rows,
+        }, `workflow:${runId}:${node.id}`)
+        sentMessage = true
+        await writeStep(env, organizationId, runId, node, "completed", { accepted: true })
+      } else if (node.kind === "send_catalog") {
+        if (!hooks.sendCatalog) throw new Error("Envio de catálogo indisponível.")
+        await hooks.sendCatalog()
+        sentMessage = true
+        await writeStep(env, organizationId, runId, node, "completed", { queued: true })
       } else if (node.kind === "private_note") {
         const body = interpolate(asText(node.config.text, 2000), context)
         await env.DB.prepare(
@@ -388,10 +446,13 @@ async function executeWorkflow(
         } else {
           await env.DB.prepare(
             `UPDATE conversations SET human_requested_at=COALESCE(human_requested_at,CURRENT_TIMESTAMP),
+             ai_state=CASE WHEN ? THEN 'HUMANO' ELSE ai_state END,
+             assignment_revision=assignment_revision+CASE WHEN ? AND ai_state<>'HUMANO' THEN 1 ELSE 0 END,
              updated_at=CURRENT_TIMESTAMP WHERE id=? AND organization_id=?`,
           )
-            .bind(conversationId, organizationId)
+            .bind(node.config.pauseAI === true ? 1 : 0, node.config.pauseAI === true ? 1 : 0, conversationId, organizationId)
             .run()
+          assignedHuman = node.config.pauseAI === true
         }
         await writeStep(env, organizationId, runId, node, "completed", {
           assigned: !!assigneeId,
@@ -399,6 +460,7 @@ async function executeWorkflow(
         if (assignedHuman) break
       } else if (node.kind === "reply_with_ai") {
         reachedAI = true
+        if (node.config.continueAfterSend === true) continueAfterSend = true
         await writeStep(env, organizationId, runId, node, "completed", {
           delegatedToAI: true,
         })
@@ -422,6 +484,7 @@ async function executeWorkflow(
       sentMessage,
       assignedHuman,
       reachedAI,
+      continueAfterSend,
     }
   } catch (error) {
     const summary =
@@ -455,7 +518,7 @@ export async function executeInboundWorkflows(
     conversationId,
     inboundExternalId,
   )
-  if (!context) return { matched: false, sentMessage: false, assignedHuman: false }
+  if (!context) return { matched: false, sentMessage: false, assignedHuman: false, continueAfterSend: false }
 
   const workflows = await env.DB.prepare(
     `SELECT id,name,description,status,draft_json,published_json,version,updated_at
@@ -468,6 +531,7 @@ export async function executeInboundWorkflows(
   let matched = false
   let sentMessage = false
   let assignedHuman = false
+  let continueAfterSend = false
   for (const workflow of workflows.results) {
     const definition = workflow.published_json
       ? parse(workflow.published_json)
@@ -477,6 +541,19 @@ export async function executeInboundWorkflows(
         organizationId,
         workflowId: workflow.id,
       })
+      continue
+    }
+    if (definition.nodes.some((node) => node.type === "trigger" && node.config.workflowManagesWelcome === true)) {
+      const settings = await env.DB.prepare("SELECT enabled FROM ai_settings WHERE organization_id=?")
+        .bind(organizationId).first<{ enabled: number }>()
+      if (!settings?.enabled || !env.OPENAI_API_KEY) {
+        console.warn("workflow_menu_ai_unavailable", { organizationId, workflowId: workflow.id })
+        continue
+      }
+    }
+    if ((!hooks.sendList && definition.nodes.some((node) => node.kind === "send_list")) ||
+        (!hooks.sendCatalog && definition.nodes.some((node) => node.kind === "send_catalog"))) {
+      console.warn("workflow_required_hooks_unavailable", { organizationId, workflowId: workflow.id })
       continue
     }
     const result = await runWorkflow(
@@ -493,16 +570,17 @@ export async function executeInboundWorkflows(
     matched = true
     sentMessage ||= result.sentMessage
     assignedHuman ||= result.assignedHuman
+    continueAfterSend ||= result.continueAfterSend
     if (assignedHuman) break
   }
-  return { matched, sentMessage, assignedHuman }
+  return { matched, sentMessage, assignedHuman, continueAfterSend }
 }
 
 function simulate(
   definition: WorkflowDefinition,
   testMessage: string,
   leadStatus: string,
-  testContext: Pick<RuntimeContext, "priority" | "humanRequested" | "hasFollowUp">,
+  testContext: Pick<RuntimeContext, "priority" | "humanRequested" | "hasFollowUp" | "firstMessage" | "menuChoice">,
 ) {
   const context: RuntimeContext = {
     message: testMessage,
@@ -514,6 +592,8 @@ function simulate(
     contactName: "Cliente de teste",
     aiState: "IA",
     assignedTo: null,
+    firstMessage: testContext.firstMessage,
+    menuChoice: testContext.menuChoice,
   }
   const root = definition.nodes.find((node) => node.type === "trigger")
   const nodes = new Map(definition.nodes.map((node) => [node.id, node]))
@@ -781,6 +861,8 @@ export async function workflowRoutes(
           priority: body.priority === true,
           humanRequested: body.humanRequested === true,
           hasFollowUp: body.hasFollowUp === true,
+          firstMessage: body.firstMessage === true,
+          menuChoice: typeof body.menuChoice === "string" ? body.menuChoice : null,
         },
       ),
     })

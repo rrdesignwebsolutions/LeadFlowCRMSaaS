@@ -288,7 +288,7 @@ function cleanHtml(html: string) {
     .trim()
 }
 
-function safeHeader(value: string | undefined) {
+function safeHeader(value: string | null | undefined) {
   return (value ?? "")
     .replace(/[\r\n]/g, " ")
     .trim()

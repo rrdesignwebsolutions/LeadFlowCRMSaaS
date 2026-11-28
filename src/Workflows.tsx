@@ -28,7 +28,7 @@ import {
   X,
 } from "lucide-react"
 import { api, errorMessage } from "./api"
-import { DEFAULT_WORKFLOW } from "../worker/workflow-model"
+import { DEFAULT_WORKFLOW, GOO_THEO_WORKFLOW } from "../worker/workflow-model"
 
 type NodeType = "trigger" | "condition" | "action"
 type BlockCategory = "event" | "agent" | "action" | "condition" | "exit"
@@ -78,6 +78,8 @@ const types: Record<NodeType, Array<{ value: string; label: string }>> = {
     { value: "is_priority", label: "Conversa prioritária" },
     { value: "human_requested", label: "Cliente pediu atendimento humano" },
     { value: "has_follow_up", label: "Possui follow-up agendado" },
+    { value: "first_message", label: "Primeira mensagem da conversa" },
+    { value: "menu_choice", label: "Opção do menu escolhida" },
   ],
   action: [
     { value: "send_message", label: "Enviar mensagem" },
@@ -87,6 +89,8 @@ const types: Record<NodeType, Array<{ value: string; label: string }>> = {
     { value: "assign_to_human", label: "Solicitar ou atribuir à equipe" },
     { value: "reply_with_ai", label: "Continuar com resposta da IA" },
     { value: "stop", label: "Encerrar este fluxo" },
+    { value: "send_list", label: "Enviar menu interativo" },
+    { value: "send_catalog", label: "Enviar catálogo completo" },
   ],
 }
 
@@ -114,11 +118,15 @@ const blockTemplates: Array<{
   { category: "action", type: "action", kind: "private_note", title: "Nota interna", description: "Adicionar uma nota visível apenas para a equipe." },
   { category: "action", type: "action", kind: "update_lead", title: "Atualizar lead e follow-up", description: "Registrar status, interesse e próxima ação." },
   { category: "action", type: "action", kind: "set_priority", title: "Definir prioridade", description: "Marcar ou remover a prioridade da conversa." },
+  { category: "action", type: "action", kind: "send_list", title: "Enviar menu interativo", description: "Apresentar uma lista de opções no WhatsApp." },
+  { category: "action", type: "action", kind: "send_catalog", title: "Enviar catálogo completo", description: "Enviar os produtos autorizados e suas fotos." },
   { category: "condition", type: "condition", kind: "message_contains", title: "Mensagem contém", description: "Separar o fluxo conforme o texto recebido." },
   { category: "condition", type: "condition", kind: "lead_status", title: "Status do lead", description: "Verificar o status atual do lead." },
   { category: "condition", type: "condition", kind: "is_priority", title: "Conversa prioritária", description: "Verificar se a conversa está marcada como prioritária." },
   { category: "condition", type: "condition", kind: "human_requested", title: "Pedido de atendimento humano", description: "Verificar se o cliente pediu uma pessoa." },
   { category: "condition", type: "condition", kind: "has_follow_up", title: "Follow-up agendado", description: "Verificar se a conversa tem follow-up." },
+  { category: "condition", type: "condition", kind: "first_message", title: "Primeira mensagem", description: "Identificar o primeiro contato." },
+  { category: "condition", type: "condition", kind: "menu_choice", title: "Opção do menu", description: "Verificar o identificador da opção escolhida." },
   { category: "exit", type: "action", kind: "stop", title: "Parar fluxo", description: "Encerrar este caminho da automação." },
 ]
 
@@ -146,6 +154,8 @@ function nodeLabel(node: Node) {
 function defaultConfig(type: NodeType, kind: string): Record<string, unknown> {
   if (type === "trigger" && kind === "message_contains") return { text: "" }
   if (type === "condition" && kind === "message_contains") return { text: "" }
+  if (type === "condition" && kind === "menu_choice") return { choice: "" }
+  if (type === "action" && kind === "send_list") return { text: "Como posso ajudar?", button: "Ver opções", rows: [{ id: "opcao-1", title: "Saiba mais" }] }
   if (type === "condition" && kind === "lead_status") return { status: "hot" }
   if (type === "action" && kind === "send_message")
     return { text: "Olá! Como posso ajudar?" }
@@ -181,6 +191,11 @@ function previewOutputs(
           .replace(/\{\{lead\.status\}\}/g, leadStatuses.find(([value]) => value === leadStatus)?.[1] ?? leadStatus)
           .replace(/\{\{message\.text\}\}/g, message),
       })
+    } else if (node.kind === "send_list") {
+      const rows = Array.isArray(node.config.rows) ? node.config.rows : []
+      outputs.push({ id, role: "assistant", text: `${String(node.config.text ?? "")}\n\n${rows.map((row: { title?: string }) => `• ${row.title ?? ""}`).join("\n")}\n\n[Menu simulado: nenhuma mensagem foi enviada.]` })
+    } else if (node.kind === "send_catalog") {
+      outputs.push({ id, role: "system", text: "O catálogo completo seria enviado no atendimento real. Esta simulação não envia produtos." })
     } else if (node.kind === "private_note") {
       outputs.push({ id, role: "note", text: String(node.config.text ?? "Nota privada") })
     } else if (node.kind === "reply_with_ai") {
@@ -681,6 +696,8 @@ export default function Workflows({ canEdit, organizationId }: { canEdit: boolea
   const [testPriority, setTestPriority] = useState(false)
   const [testHumanRequested, setTestHumanRequested] = useState(false)
   const [testHasFollowUp, setTestHasFollowUp] = useState(false)
+  const [testFirstMessage, setTestFirstMessage] = useState(false)
+  const [testMenuChoice, setTestMenuChoice] = useState("")
   const [logs, setLogs] = useState<Array<Record<string, unknown>> | null>(null)
   const [heatmap, setHeatmap] = useState<Array<{ nodeId: string; status: string; count: number }> | null>(null)
   const [apiInfo, setApiInfo] = useState<{ endpoint: string; note: string } | null>(null)
@@ -689,6 +706,7 @@ export default function Workflows({ canEdit, organizationId }: { canEdit: boolea
   const [createOpen, setCreateOpen] = useState(false)
   const [newName, setNewName] = useState("VIP Routing")
   const [newDescription, setNewDescription] = useState("Roteia conversas VIP para a equipe e direciona as demais à IA.")
+  const [newTemplate, setNewTemplate] = useState<"default" | "goo">("default")
   const [zoom, setZoom] = useState(1)
   const [canvasResetVersion, setCanvasResetVersion] = useState(0)
   const [connectionSource, setConnectionSource] = useState<{ nodeId: string; handle?: "true" | "false" } | null>(null)
@@ -931,12 +949,13 @@ export default function Workflows({ canEdit, organizationId }: { canEdit: boolea
         body: {
           name: newName.trim(),
           description: newDescription.trim(),
-          definition: DEFAULT_WORKFLOW,
+          definition: newTemplate === "goo" ? GOO_THEO_WORKFLOW : DEFAULT_WORKFLOW,
         },
       })
       setCreateOpen(false)
       setNewName("VIP Routing")
       setNewDescription("Roteia conversas VIP para a equipe e direciona as demais à IA.")
+      setNewTemplate("default")
       await loadList()
       setActiveId(result.id)
       setNotice("Rascunho criado.")
@@ -992,6 +1011,8 @@ export default function Workflows({ canEdit, organizationId }: { canEdit: boolea
           priority: testPriority,
           humanRequested: testHumanRequested,
           hasFollowUp: testHasFollowUp,
+          firstMessage: testFirstMessage,
+          menuChoice: testMenuChoice || null,
         },
       })
       setSimulation(response)
@@ -1244,6 +1265,36 @@ export default function Workflows({ canEdit, organizationId }: { canEdit: boolea
                             <input className="mt-1 w-full" value={String(node.config.text ?? "")} maxLength={200} disabled={!canEdit} onChange={(event) => updateConfig(node, "text", event.target.value)} />
                           </label>
                         )}
+                        {node.type === "trigger" && (
+                          <label><span><input type="checkbox" checked={node.config.workflowManagesWelcome === true} disabled={!canEdit} onChange={(event) => updateConfig(node, "workflowManagesWelcome", event.target.checked)} /> O fluxo substitui a saudação e o catálogo iniciais automáticos</span>
+                            <small className="muted">Ative apenas quando o fluxo tiver seu próprio menu de boas-vindas.</small>
+                          </label>
+                        )}
+                        {node.kind === "menu_choice" && (
+                          <label>ID da opção escolhida
+                            <input className="mt-1 w-full" value={String(node.config.choice ?? "")} maxLength={60} disabled={!canEdit} onChange={(event) => updateConfig(node, "choice", event.target.value)} />
+                          </label>
+                        )}
+                        {node.kind === "send_list" && (
+                          <>
+                            <label>Mensagem do menu
+                              <textarea className="mt-1 w-full" rows={4} maxLength={1024} value={String(node.config.text ?? "")} disabled={!canEdit} onChange={(event) => updateConfig(node, "text", event.target.value)} />
+                            </label>
+                            <label>Texto do botão
+                              <input className="mt-1 w-full" maxLength={20} value={String(node.config.button ?? "")} disabled={!canEdit} onChange={(event) => updateConfig(node, "button", event.target.value)} />
+                            </label>
+                            <p className="muted">Opções (ID e título):</p>
+                            {(Array.isArray(node.config.rows) ? node.config.rows : []).map((row: { id: string; title: string }, rowIndex: number) => (
+                              <div key={rowIndex}>
+                                <input aria-label={`ID da opção ${rowIndex + 1}`} className="mt-1 w-full" maxLength={60} value={row.id} disabled={!canEdit} onChange={(event) => updateConfig(node, "rows", (node.config.rows as Array<{ id: string; title: string }>).map((item, i) => i === rowIndex ? { ...item, id: event.target.value } : item))} />
+                                <input aria-label={`Título da opção ${rowIndex + 1}`} className="mt-1 w-full" maxLength={24} value={row.title} disabled={!canEdit} onChange={(event) => updateConfig(node, "rows", (node.config.rows as Array<{ id: string; title: string }>).map((item, i) => i === rowIndex ? { ...item, title: event.target.value } : item))} />
+                                <button type="button" className="text-button" disabled={!canEdit || (node.config.rows as unknown[]).length <= 1} onClick={() => updateConfig(node, "rows", (node.config.rows as unknown[]).filter((_, i) => i !== rowIndex))}>Remover opção</button>
+                              </div>
+                            ))}
+                            <button type="button" className="text-button" disabled={!canEdit || (Array.isArray(node.config.rows) && node.config.rows.length >= 10)} onClick={() => updateConfig(node, "rows", [...(Array.isArray(node.config.rows) ? node.config.rows : []), { id: "", title: "" }])}>Adicionar opção</button>
+                            <small className="muted">O ID conecta a opção às condições do fluxo. O WhatsApp aceita até 10 opções.</small>
+                          </>
+                        )}
                         {node.type === "condition" && node.kind === "lead_status" && (
                           <label>Status do lead
                             <select className="mt-1 w-full" value={String(node.config.status ?? "hot")} disabled={!canEdit} onChange={(event) => updateConfig(node, "status", event.target.value)}>
@@ -1279,12 +1330,12 @@ export default function Workflows({ canEdit, organizationId }: { canEdit: boolea
                           <label><span><input type="checkbox" checked={node.config.enabled !== false} disabled={!canEdit} onChange={(event) => updateConfig(node, "enabled", event.target.checked)} /> Marcar conversa como prioritária</span></label>
                         )}
                         {node.kind === "assign_to_human" && (
-                          <label>ID do membro responsável (opcional)
+                          <><label>ID do membro responsável (opcional)
                             <input className="mt-1 w-full" value={String(node.config.assigneeId ?? "")} maxLength={80} disabled={!canEdit} onChange={(event) => updateConfig(node, "assigneeId", event.target.value)} />
                             <small className="muted">Sem ID, apenas sinaliza o pedido de atendimento humano.</small>
-                          </label>
+                          </label><label><span><input type="checkbox" checked={node.config.pauseAI === true} disabled={!canEdit} onChange={(event) => updateConfig(node, "pauseAI", event.target.checked)} /> Pausar IA ao solicitar equipe</span></label></>
                         )}
-                        {node.kind === "reply_with_ai" && <p className="muted"><Bot size={15} className="mr-1 inline" />A IA usa o perfil, as instruções e a base de conhecimento.</p>}
+                        {node.kind === "reply_with_ai" && <><p className="muted"><Bot size={15} className="mr-1 inline" />A IA usa o perfil, as instruções e a base de conhecimento.</p><label><span><input type="checkbox" checked={node.config.continueAfterSend === true} disabled={!canEdit} onChange={(event) => updateConfig(node, "continueAfterSend", event.target.checked)} /> Responder também após mensagem enviada pelo fluxo</span></label></>}
                         {node.type === "condition" && (
                           <div className="space-y-2 border-t border-line pt-3">
                             <label>Se verdadeiro →<select className="mt-1 w-full" value={trueTarget} disabled={!canEdit} onChange={(event) => updateConnection(node.id, "true", event.target.value)}>
@@ -1350,6 +1401,8 @@ export default function Workflows({ canEdit, organizationId }: { canEdit: boolea
                   <label className="workflow-test-check"><input type="checkbox" checked={testPriority} onChange={(event) => setTestPriority(event.target.checked)} /> Conversa prioritária (VIP)</label>
                   <label className="workflow-test-check"><input type="checkbox" checked={testHumanRequested} onChange={(event) => setTestHumanRequested(event.target.checked)} /> Cliente pediu atendimento humano</label>
                   <label className="workflow-test-check"><input type="checkbox" checked={testHasFollowUp} onChange={(event) => setTestHasFollowUp(event.target.checked)} /> Possui follow-up agendado</label>
+                  <label className="workflow-test-check"><input type="checkbox" checked={testFirstMessage} onChange={(event) => setTestFirstMessage(event.target.checked)} /> Primeira mensagem da conversa</label>
+                  <label>ID da opção de menu (opcional)<input className="mt-1 w-full" value={testMenuChoice} maxLength={60} onChange={(event) => setTestMenuChoice(event.target.value)} placeholder="Ex.: goo-modelos" /></label>
                   <div className="workflow-test-disclaimer">As mensagens e ações são simuladas. Nenhum contato será notificado e nenhum dado comercial será alterado.</div>
                   {simulation && (
                     <div className="workflow-test-trace">
@@ -1402,6 +1455,17 @@ export default function Workflows({ canEdit, organizationId }: { canEdit: boolea
               <button className="icon-button" aria-label="Fechar" onClick={() => setCreateOpen(false)}><X size={17} /></button>
             </div>
             <form className="workflow-create-form" onSubmit={(event) => void createWorkflow(event)}>
+              <label>Modelo
+                <select value={newTemplate} onChange={(event) => {
+                  const template = event.target.value === "goo" ? "goo" : "default"
+                  setNewTemplate(template)
+                  setNewName(template === "goo" ? "Theo - Atendimento e catálogo" : "VIP Routing")
+                  setNewDescription(template === "goo" ? "Menu de atendimento, catálogo sob demanda e encaminhamento para a equipe." : "Roteia conversas VIP para a equipe e direciona as demais à IA.")
+                }}>
+                  <option value="default">Roteamento VIP</option>
+                  <option value="goo">Theo - GoO Elétricos</option>
+                </select>
+              </label>
               <label>Nome do fluxo
                 <input autoFocus value={newName} onChange={(event) => setNewName(event.target.value)} maxLength={100} placeholder="Ex.: Qualificação de novos leads" required />
               </label>

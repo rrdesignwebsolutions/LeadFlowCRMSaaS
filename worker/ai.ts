@@ -14,7 +14,7 @@ import {
   sendCatalog,
   type CatalogToolState,
 } from "./catalog"
-import { executeInboundWorkflows } from "./workflows"
+import { executeInboundWorkflows, hasActiveMenuWorkflow } from "./workflows"
 
 const OPENAI_URL = "https://api.openai.com/v1/responses"
 const MAX_PDF_BYTES = 10 * 1024 * 1024
@@ -868,6 +868,7 @@ async function generateReply(
         body: string
         type: string
         errorCode: string | null
+        contentAvailable: number
         externalId: string | null
       }>()
     ).results.reverse()
@@ -909,7 +910,8 @@ async function generateReply(
     note: string
     queued?: boolean
   } | null = null
-  if (firstInbound?.externalId) {
+  const menuWorkflowActive = await hasActiveMenuWorkflow(env, organizationId)
+  if (firstInbound?.externalId && !menuWorkflowActive) {
     catalogOutcome = await sendInitialWelcomeAndCatalog(
       env,
       organizationId,
@@ -951,9 +953,23 @@ async function generateReply(
             `envio da mensagem do fluxo falhou (${sent.status})`,
           )
       },
+      sendList: async (text, list, idempotencyKey) => {
+        const sent = await sendText(env, { userId: "", organizationId, role: "ai" }, conversationId, text, {
+          assignmentRevision: context.assignmentRevision, aiReplyKey: idempotencyKey, list,
+        })
+        if (!sent.ok) throw new Error(`envio do menu falhou (${sent.status})`)
+      },
+      sendCatalog: async () => {
+        const result = await sendCatalog(env, { userId: "", organizationId, role: "ai" }, conversationId, null, {
+          sentImages: new Set(), attemptedImages: new Set(), imageFailures: new Map(),
+          assignmentRevision: context.assignmentRevision, inboundExternalId,
+        })
+        if (result.status === "FALHOU" || result.erro)
+          throw new Error(`envio do catálogo falhou: ${result.erro ?? "seleção indisponível"}`)
+      },
     },
   )
-  if (workflowOutcome.sentMessage || workflowOutcome.assignedHuman) return true
+  if (workflowOutcome.assignedHuman || (workflowOutcome.sentMessage && !workflowOutcome.continueAfterSend)) return true
 
   if (metaUnavailable) {
     const catalogFailureNotice =
@@ -1079,8 +1095,12 @@ async function generateReply(
                   ? "O catálogo falhou anteriormente; não afirme que foi enviado. Continue ajudando por texto."
                   : context.catalogStatus === "ENVIANDO"
                     ? "O catálogo ainda está sendo enviado; não afirme que foi enviado. Responda à pergunta atual normalmente."
-                    : "Ainda não houve envio inicial do catálogo.")
-            }\n\nConversa (mais antiga primeiro):\n${history
+                    : menuWorkflowActive
+                      ? "O catálogo é enviado apenas quando o cliente solicitar ou selecionar modelos."
+                      : "Ainda não houve envio inicial do catálogo.")
+            }${workflowOutcome.sentMessage && workflowOutcome.continueAfterSend
+              ? "\n\nO menu de boas-vindas já foi enviado nesta interação. Não repita a saudação nem o menu; responda diretamente à mensagem inicial do cliente."
+              : ""}\n\nConversa (mais antiga primeiro):\n${history
               .map(
                 (m) =>
                   `${
@@ -1377,7 +1397,7 @@ export async function classifyLead(
 
   const history = (
     await env.DB.prepare(
-      `SELECT direction,body,type,error_code errorCode,external_id externalId FROM messages
+      `SELECT direction,body,type,error_code errorCode,content_available contentAvailable,external_id externalId FROM messages
        WHERE organization_id=? AND conversation_id=? AND body IS NOT NULL
        ORDER BY COALESCE(external_created_at,strftime('%Y-%m-%dT%H:%M:%fZ',created_at)) DESC,rowid DESC LIMIT 20`,
     )
@@ -1387,6 +1407,7 @@ export async function classifyLead(
         body: string
         type: string
         errorCode: string | null
+        contentAvailable: number
         externalId: string | null
       }>()
   ).results.reverse()
@@ -1916,9 +1937,10 @@ export async function aiRoutes(
           const location = response.headers.get("location")
           if (!location || redirect === 3)
             return json({ error: "O site excedeu o limite de redirecionamentos." }, 422)
-          target = parsePublicUrl(new URL(location, target).href)
-          if (!target)
+          const nextTarget = parsePublicUrl(new URL(location, target).href)
+          if (!nextTarget)
             return json({ error: "O site redirecionou para um endereço não permitido." }, 422)
+          target = nextTarget
           continue
         }
         break

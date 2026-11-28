@@ -395,7 +395,7 @@ type WaValue = {
     metadata?: { timestamp?: string }
   }>
 
-  errors?: Array<{ code?: number }>
+  errors?: Array<{ code?: number; error_subcode?: number; fbtrace_id?: string }>
 
   event?: string
 
@@ -752,15 +752,10 @@ function describeMessage(m: WaMessage) {
     "thumbnail_url",
   ])
 
-  const contextJson = serializeFields(m.context, [
-    "from",
-
-    "id",
-
-    "forwarded",
-
-    "frequently_forwarded",
-  ])
+  const contextJson = serializeFields({
+    ...m.context,
+    interactive_reply_id: m.interactive?.list_reply?.id ?? m.interactive?.button_reply?.id,
+  }, ["from", "id", "forwarded", "frequently_forwarded", "interactive_reply_id"])
 
   return {
     type,
@@ -1429,7 +1424,9 @@ async function handleAppStateSync(
 
     const contact = change.contact
 
-    const userId = contact?.user_id?.trim().slice(0, 200)
+    if (!contact) throw new Error("contato sincronizado sem user_id")
+
+    const userId = contact.user_id?.trim().slice(0, 200)
 
     if (!userId) throw new Error("contato sincronizado sem user_id")
 
@@ -3918,6 +3915,8 @@ export async function sendText(
     assignmentRevision?: number
 
     aiReplyKey?: string
+
+    list?: { button: string; rows: Array<{ id: string; title: string }> }
   } = {},
 ) {
   if (options.aiReplyKey && auth.role !== "ai")
@@ -3944,6 +3943,13 @@ export async function sendText(
 
       400,
     )
+
+  if (options.list && (body.length > 1024 || !options.list.button.trim() ||
+      options.list.button.length > 20 || options.list.rows.length < 1 ||
+      options.list.rows.length > 10 || options.list.rows.some((row) =>
+        !/^[\w-]{1,60}$/.test(row.id) || !row.title.trim() || row.title.length > 24) ||
+      new Set(options.list.rows.map((row) => row.id)).size !== options.list.rows.length))
+    return json({ error: "Menu interativo inválido." }, 400)
 
   const priorReply = await existingAiReply(
     env,
@@ -4096,7 +4102,16 @@ export async function sendText(
 
         to: conversation.phone.replace(/\D/g, ""),
 
-        ...(options.talkButton && body.length <= 1024
+        ...(options.list
+          ? {
+              type: "interactive",
+              interactive: {
+                type: "list",
+                body: { text: body },
+                action: { button: options.list.button, sections: [{ title: "Atendimento", rows: options.list.rows }] },
+              },
+            }
+          : options.talkButton && body.length <= 1024
           ? {
               type: "interactive",
 
@@ -4636,7 +4651,7 @@ export async function whatsappRoutes(
   }
 
   if (match[2] === "priority" && request.method === "POST") {
-    const body = await request.json<{ priority?: unknown }>().catch(() => ({}))
+    const body: { priority?: unknown } = await request.json<{ priority?: unknown }>().catch(() => ({}))
     if (typeof body.priority !== "boolean")
       return json({ error: "Informe se a conversa deve ter prioridade." }, 400)
 

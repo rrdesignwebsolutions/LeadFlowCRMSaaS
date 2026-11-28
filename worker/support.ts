@@ -26,7 +26,7 @@ export async function supportRoutes(
   if (request.method !== "POST")
     return json({ error: "Método não permitido." }, 405)
 
-  const body = await request.json<SupportRequestBody>().catch(() => ({}))
+  const body: SupportRequestBody = await request.json<SupportRequestBody>().catch(() => ({}))
   const email = body.email?.trim().toLowerCase() ?? ""
   const message = body.message?.trim() ?? ""
 

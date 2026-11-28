@@ -215,7 +215,7 @@ export async function catalogRoutes(
   const canEdit = auth.role === "admin" || auth.role === "manager"
 
   if (path === "/api/catalog/send" && request.method === "POST") {
-    const body = await request.json<Record<string, unknown>>().catch(() => ({}))
+    const body: Record<string, unknown> = await request.json<Record<string, unknown>>().catch(() => ({}))
 
     const conversationId =
       typeof body.conversationId === "string" ? body.conversationId : ""
@@ -331,7 +331,7 @@ export async function catalogRoutes(
     return json({ error: "Apenas administradores e gerentes." }, 403)
 
   if (path === "/api/catalog/products" && request.method === "POST") {
-    const body = await request.json<Record<string, unknown>>().catch(() => ({}))
+    const body: Record<string, unknown> = await request.json<Record<string, unknown>>().catch(() => ({}))
 
     const name = clip(body.name, 120)
 
@@ -386,7 +386,7 @@ export async function catalogRoutes(
   )
 
   if (orderMatch && request.method === "PUT") {
-    const body = await request.json<Record<string, unknown>>().catch(() => ({}))
+    const body: Record<string, unknown> = await request.json<Record<string, unknown>>().catch(() => ({}))
 
     const ids = Array.isArray(body.ids)
       ? body.ids.filter((x): x is string => typeof x === "string")
@@ -419,7 +419,7 @@ export async function catalogRoutes(
   const productMatch = path.match(/^\/api\/catalog\/products\/([\w-]+)$/)
 
   if (productMatch && request.method === "PUT") {
-    const body = await request.json<Record<string, unknown>>().catch(() => ({}))
+    const body: Record<string, unknown> = await request.json<Record<string, unknown>>().catch(() => ({}))
 
     const sets: string[] = []
 
@@ -1716,6 +1716,17 @@ async function sendCatalogNow(
   }
 }
 
+type CatalogSendResult = {
+  enviadas: number
+  erro: string | null
+  status: string
+  totalAprovados?: number
+  totalSelecionados?: number
+  totalIncluidos?: number
+  totalLotes?: number
+  idsFaltantes?: string[]
+}
+
 export async function sendCatalog(
   env: Env,
 
@@ -1732,7 +1743,7 @@ export async function sendCatalog(
 
     imageFailures: new Map(),
   },
-) {
+): Promise<CatalogSendResult> {
   if (sender.role === "ai") {
     if (!state.inboundExternalId)
       return {

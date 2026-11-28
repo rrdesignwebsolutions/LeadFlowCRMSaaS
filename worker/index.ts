@@ -697,7 +697,7 @@ async function api(
   if (url.pathname === "/api/webhooks/meta") return webhook(request, env, url, ctx)
 
   if (url.pathname === "/api/billing/webhook/infinitepay" && request.method === "POST") {
-    const body = await request.json<Record<string, unknown>>().catch(() => ({}))
+    const body: Record<string, unknown> = await request.json<Record<string, unknown>>().catch(() => ({}))
 
     const input = {
       orderNsu: body.order_nsu,
@@ -717,7 +717,7 @@ async function api(
     url.pathname === "/api/public/billing/checkout" &&
     request.method === "POST"
   ) {
-    const body = await request
+    const body: { planId?: string; cycle?: string } = await request
       .json<{ planId?: string; cycle?: string }>()
       .catch(() => ({}))
     const planId = body.planId ?? ""
@@ -749,7 +749,7 @@ async function api(
     url.pathname === "/api/public/billing/confirm" &&
     request.method === "POST"
   ) {
-    const body = await request
+    const body: Record<string, unknown> = await request
       .json<Record<string, unknown>>()
       .catch(() => ({}))
     const result = await confirmPublicCheckout(env, {
@@ -900,7 +900,7 @@ async function api(
         { error: "Apenas administradores podem vincular um pagamento à empresa." },
         403,
       )
-    const body = await request
+    const body: { order_nsu?: string } = await request
       .json<{ order_nsu?: string }>()
       .catch(() => ({}))
     const orderNsu = body.order_nsu?.trim() ?? ""
@@ -934,7 +934,7 @@ async function api(
   }
 
   if (url.pathname === "/api/billing/confirm" && request.method === "POST") {
-    const body = await request.json<Record<string, unknown>>().catch(() => ({}))
+    const body: Record<string, unknown> = await request.json<Record<string, unknown>>().catch(() => ({}))
 
     await confirmOrder(env, {
       orderNsu: body.order_nsu,

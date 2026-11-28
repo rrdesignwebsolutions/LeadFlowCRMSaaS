@@ -1,9 +1,11 @@
 import { DatabaseSync } from "node:sqlite"
 import { readdirSync, readFileSync } from "node:fs"
 import { join } from "node:path"
-import { describe, expect, it, vi } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
 import type { Env, Session } from "../worker/index"
-import { handleMetaPayload, whatsappRoutes } from "../worker/whatsapp"
+import { encryptToken, handleMetaPayload, sendText, whatsappRoutes } from "../worker/whatsapp"
+
+afterEach(() => vi.unstubAllGlobals())
 
 function setup() {
   const db = new DatabaseSync(":memory:")
@@ -62,6 +64,45 @@ function setup() {
 }
 
 describe("ações da caixa de entrada", () => {
+  it("envia o menu interativo pela API e não repete o mesmo envio", async () => {
+    const { db, env } = setup()
+    env.ENCRYPTION_KEY = btoa("01234567890123456789012345678901")
+    env.GRAPH_API_BASE = "https://graph.example.test"
+    const token = await encryptToken(env, "test-token")
+    db.prepare("UPDATE integrations SET access_token_enc=? WHERE id='integration'").run(token)
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => new Response(JSON.stringify({ messages: [{ id: "wamid.menu" }] }), { status: 200 }))
+    vi.stubGlobal("fetch", fetchMock)
+    const auth: Session = { userId: "", organizationId: "org", role: "ai" }
+    const options = { aiReplyKey: "menu-key", list: { button: "Ver opções", rows: [{ id: "goo-modelos", title: "Conhecer modelos" }] } }
+    expect((await sendText(env, auth, "conv", "Como posso ajudar?", options)).status).toBe(201)
+    const request = fetchMock.mock.calls[0]!
+    expect(JSON.parse(String(request[1]?.body))).toMatchObject({
+      type: "interactive",
+      interactive: { type: "list", body: { text: "Como posso ajudar?" }, action: { button: "Ver opções", sections: [{ rows: options.list.rows }] } },
+    })
+    expect((await sendText(env, auth, "conv", "Como posso ajudar?", options)).status).toBe(200)
+    expect(fetchMock).toHaveBeenCalledOnce()
+    db.close()
+  })
+
+  it("preserva o identificador de uma resposta de lista para o fluxo", async () => {
+    const { db, env } = setup()
+    const jobs: Promise<unknown>[] = []
+    await handleMetaPayload(env, {
+      object: "whatsapp_business_account",
+      entry: [{ id: "12345", changes: [{ field: "messages", value: {
+        metadata: { phone_number_id: "98765" },
+        messages: [{ id: "wamid.choice", from: "15551234567", type: "interactive",
+          interactive: { type: "list_reply", list_reply: { id: "goo-modelos", title: "Conhecer modelos" } },
+          timestamp: String(Math.floor(Date.now() / 1000)) }],
+      } }] }],
+    }, "menu-choice-hash", (job) => { jobs.push(job) })
+    await Promise.all(jobs)
+    const row = db.prepare("SELECT body,context_json FROM messages WHERE external_id='wamid.choice'").get() as { body: string; context_json: string }
+    expect(row.body).toBe("Conhecer modelos")
+    expect(JSON.parse(row.context_json)).toMatchObject({ interactive_reply_id: "goo-modelos" })
+    db.close()
+  })
   it("grava mensagem indisponível e código da Meta no banco", async () => {
     const { db, env, call } = setup()
     const after = vi.fn()
