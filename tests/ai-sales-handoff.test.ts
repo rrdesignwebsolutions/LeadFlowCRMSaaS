@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
 import type { Env } from "../worker/index"
-import { autoReply } from "../worker/ai"
+import { autoReply, requestHuman } from "../worker/ai"
+import { sendNotificationEmail } from "../worker/verification"
 import {
   catalogEnabled,
   processPendingCatalogDeliveries,
@@ -65,6 +66,7 @@ function setup(
     aiState?: string
     organization?: string
     assistantName?: string
+    requestedAt?: string | null
   } = {},
 ) {
   const statements: string[] = []
@@ -88,7 +90,7 @@ function setup(
           if (sql.includes("SELECT direction,external_id externalId")) return { direction: "inbound", externalId: "latest" }
           if (sql.startsWith("SELECT 1 FROM conversations")) return { ok: 1 }
           if (sql.includes("SELECT ct.id contactId")) return {
-            contactId: "contact", name: "Cliente", phone: "123", requestedAt: null,
+            contactId: "contact", name: "Cliente", phone: "123", requestedAt: options.requestedAt ?? null,
           }
           return null
         },
@@ -433,6 +435,14 @@ describe("oferta de vendedor pela IA", () => {
       talkButton: false,
       assignmentRevision: 0,
       aiReplyKey: "ai:latest:text:0",
+    })
+
+    it("preserva o horário da solicitação e não envia novamente o e-mail existente", async () => {
+      const { env, statements } = setup(decision(), 2, { requestedAt: "2026-01-01 10:00:00" })
+      await requestHuman(env, "org", "conversation", false)
+      expect(statements.some((sql) => sql.includes("COALESCE(human_requested_at,CURRENT_TIMESTAMP)"))).toBe(true)
+      expect(sendNotificationEmail).not.toHaveBeenCalled()
+      expect(sendText).not.toHaveBeenCalled()
     })
     expect(statements.some((sql) => sql.includes("UPDATE conversations SET human_requested_at"))).toBe(true)
   })

@@ -1445,7 +1445,7 @@ export async function requestHuman(
 ) {
   const info = await env.DB.prepare(
     `SELECT ct.id contactId,ct.name,ct.phone_e164 phone,c.human_requested_at requestedAt
-     FROM conversations c JOIN contacts ct ON ct.id=c.contact_id
+     FROM conversations c JOIN contacts ct ON ct.id=c.contact_id AND ct.organization_id=c.organization_id
      WHERE c.id=? AND c.organization_id=?`,
   )
     .bind(conversationId, organizationId)
@@ -1463,7 +1463,7 @@ export async function requestHuman(
       "UPDATE conversations SET human_requested_at=COALESCE(human_requested_at,CURRENT_TIMESTAMP),updated_at=CURRENT_TIMESTAMP WHERE id=? AND organization_id=?",
     ).bind(conversationId, organizationId),
     env.DB.prepare(
-      `UPDATE leads SET next_action='Cliente quer falar com o vendedor',updated_at=CURRENT_TIMESTAMP
+      `UPDATE leads SET next_action='Atendimento humano solicitado',updated_at=CURRENT_TIMESTAMP
        WHERE contact_id=? AND organization_id=?`,
     ).bind(info.contactId, organizationId),
   ])
@@ -1490,8 +1490,8 @@ export async function requestHuman(
   await sendNotificationEmail(
     env,
     results.map((r) => r.email),
-    `${info.name || info.phone} quer falar com o vendedor`,
-    `<p><b>${who}</b> pediu para falar diretamente com um vendedor no WhatsApp.</p><p>Abra o AV Flow para responder.</p>`,
+    `Atendimento humano necessário: ${info.name || info.phone}`,
+    `<p>A conversa de <b>${who}</b> precisa de atendimento humano no WhatsApp.</p><p>Abra o AV Flow para responder.</p>`,
   )
 }
 

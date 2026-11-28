@@ -675,12 +675,12 @@ function Shell({
           </button>
           <span className="header-title">{me.organization}</span>
           {humanRequests.length > 0 && (
-            <button className="text-button" onClick={() => go("inbox")} aria-label={`${humanRequests.length} conversas precisam da equipe`}>
+            <button className="text-button human-alert-button" onClick={() => go("inbox")} aria-label={`${humanRequests.length} conversas precisam da equipe`}>
               {humanRequests.length} {humanRequests.length === 1 ? "conversa precisa" : "conversas precisam"} da equipe
             </button>
           )}
           {notificationPermission === "default" && (
-            <button className="text-button" onClick={() => {
+            <button className="text-button human-alert-button" onClick={() => {
               void Notification.requestPermission().then((permission) => {
                 setNotificationPermission(permission)
                 if (permission === "denied") setNotificationError("Notificações do navegador bloqueadas. Altere a permissão nas configurações do navegador.")
