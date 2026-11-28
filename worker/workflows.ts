@@ -1,5 +1,6 @@
 import type { Env, Session } from "./index"
 import { AIServiceError, previewWorkflowAI } from "./ai"
+import { parsePriorityForm } from "./priority-form"
 import {
   DEFAULT_WORKFLOW,
   type WorkflowDefinition,
@@ -866,13 +867,19 @@ export async function workflowRoutes(
       ? parse(workflow.draft_json)
       : validateWorkflowDefinition(body.definition).definition
     if (!definition) return json({ error: "O rascunho do fluxo é inválido." }, 400)
+    const formCandidate = body.firstMessage === true && parsePriorityForm(message)
+    const formEnabled = formCandidate || body.aiPreview === true
+      ? await env.DB.prepare("SELECT enabled FROM priority_form_settings WHERE organization_id=? AND enabled=1")
+          .bind(org).first<{ enabled: number }>()
+      : null
+    const priorityFormMatched = !!formCandidate && !!formEnabled
     const simulation = simulate(
         definition,
         message,
-        asText(body.leadStatus, 40) || "new",
+        priorityFormMatched ? "hot" : asText(body.leadStatus, 40) || "new",
         {
-          priority: body.priority === true,
-          humanRequested: body.humanRequested === true,
+          priority: priorityFormMatched || body.priority === true,
+          humanRequested: priorityFormMatched || body.humanRequested === true,
           hasFollowUp: body.hasFollowUp === true,
           firstMessage: body.firstMessage === true,
           menuChoice: typeof body.menuChoice === "string" ? body.menuChoice : null,
@@ -881,6 +888,7 @@ export async function workflowRoutes(
     let aiReply: string | undefined
     let aiError: string | undefined
     let aiHandoff = false
+    let aiFinancingOffer = false
     const aiIndex = simulation.steps.findIndex((step) => step.kind === "reply_with_ai" && step.result !== "IA não acionada: saudação simples")
     const node = aiIndex >= 0 ? definition.nodes.find((item) => item.id === simulation.steps[aiIndex]?.id) : undefined
     const previousSteps = simulation.steps.slice(0, aiIndex)
@@ -910,9 +918,10 @@ export async function workflowRoutes(
           ...body.history.map((entry) => ({ role: entry.role as "user" | "assistant", text: entry.text as string })),
           { role: "user", text: message },
           ...priorMessages,
-        ])
+        ], !!formEnabled)
         aiReply = preview.reply
         aiHandoff = preview.handoff
+        aiFinancingOffer = preview.offerFinancingSimulation
       } catch (error) {
         console.error("workflow_ai_preview_failed", { organizationId: org, workflowId, error: error instanceof Error ? error.message : "unknown" })
         const messages: Record<AIServiceError["code"], string> = {
@@ -934,7 +943,7 @@ export async function workflowRoutes(
     } else if (body.aiPreview === true && aiIndex >= 0) {
       aiError = "A IA não responderia nesta etapa porque o fluxo já enviou uma mensagem ou encaminhou a conversa."
     }
-    return json({ mode: "simulation", sideEffects: false, ...simulation, ...(aiReply ? { aiReply, aiHandoff } : {}), ...(aiError ? { aiError } : {}) })
+    return json({ mode: "simulation", sideEffects: false, priorityFormMatched, ...simulation, ...(aiReply ? { aiReply, aiHandoff, aiFinancingOffer } : {}), ...(aiError ? { aiError } : {}) })
   }
 
   if (!action && request.method === "DELETE") {

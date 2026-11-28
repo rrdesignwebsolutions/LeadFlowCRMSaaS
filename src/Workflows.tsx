@@ -65,6 +65,8 @@ type Simulation = {
   steps: Array<{ id: string; kind: string; result: string }>
   aiReply?: string
   aiHandoff?: boolean
+  priorityFormMatched?: boolean
+  aiFinancingOffer?: boolean
   aiError?: string
 }
 type TestLine = { id: string; role: "user" | "assistant" | "note" | "system"; text: string; options?: Array<{ id: string; title: string }> }
@@ -181,6 +183,8 @@ function previewOutputs(
 ): TestLine[] {
   const nodes = new Map(definition.nodes.map((node) => [node.id, node]))
   const outputs: TestLine[] = []
+  if (simulation.priorityFormMatched)
+    outputs.push({ id: `priority-form-${crypto.randomUUID()}`, role: "system", text: "Formulário prioritário simulado: o lead seria marcado como quente, a conversa teria prioridade e a equipe seria avisada. O Theo continuaria atendendo. Nenhuma pessoa foi notificada neste teste." })
   for (const step of simulation.steps) {
     const node = nodes.get(step.id)
     if (!node || node.type !== "action") continue
@@ -211,6 +215,7 @@ function previewOutputs(
         id,
         role: simulation.aiReply ? "assistant" : "system",
         text: simulation.aiReply ?? simulation.aiError ?? "A resposta da IA não foi solicitada neste teste.",
+        ...(simulation.aiFinancingOffer ? { options: [{ id: "simulated-financing-request", title: "Pedir simulação" }] } : {}),
       })
       if (simulation.aiReply && simulation.aiHandoff)
         outputs.push({ id: `${id}-handoff`, role: "system", text: "Encaminhamento simulado: no atendimento real, a conversa seria sinalizada para a equipe. Nenhuma pessoa foi notificada neste teste." })
@@ -1044,6 +1049,13 @@ export default function Workflows({ canEdit, organizationId }: { canEdit: boolea
 
   async function test(choice?: { id: string; title: string }) {
     if (!detail || busy) return
+    if (choice?.id === "simulated-financing-request") {
+      setTestConversation((previous) => [...previous,
+        { id: `user-${crypto.randomUUID()}`, role: "user" as const, text: choice.title },
+        { id: `finance-${crypto.randomUUID()}`, role: "system" as const, text: "Pedido de simulação registrado apenas no teste. No atendimento real, a equipe seria avisada e teria prioridade se o lead cumprisse os critérios. Nenhuma pessoa foi notificada." },
+      ].slice(-60))
+      return
+    }
     const testMessage = choice?.title ?? message.trim()
     if (!testMessage) {
       setError("Digite uma mensagem para testar o fluxo.")

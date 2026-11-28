@@ -4,6 +4,7 @@ import { join } from "node:path"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import type { Env, Session } from "../worker/index"
 import { encryptToken, handleMetaPayload, sendText, whatsappRoutes } from "../worker/whatsapp"
+import { createFinancingOffer } from "../worker/financing-request"
 
 afterEach(() => vi.unstubAllGlobals())
 
@@ -64,6 +65,43 @@ function setup() {
 }
 
 describe("ações da caixa de entrada", () => {
+  it("envia botão de simulação e registra clique real sem pausar IA", async () => {
+    const { db, env } = setup()
+    env.ENCRYPTION_KEY = btoa("01234567890123456789012345678901")
+    env.GRAPH_API_BASE = "https://graph.example.test"
+    const token = await encryptToken(env, "test-token")
+    db.prepare("UPDATE integrations SET access_token_enc=? WHERE id='integration'").run(token)
+    db.exec("UPDATE leads SET status='hot'; UPDATE contacts SET phone_e164='+15551234567' WHERE id='contact'")
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ messages: [{ id: "wamid.offer" }] }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ messages: [{ id: "wamid.confirm" }] }), { status: 200 }))
+    vi.stubGlobal("fetch", fetchMock)
+    const id = await createFinancingOffer(env, "org", "conv", "wamid", true)
+    const response = await sendText(env, { userId: "", organizationId: "org", role: "ai" }, "conv", "Deseja registrar o pedido?", {
+      financingButtonId: id, aiReplyKey: "finance-offer",
+    })
+    expect(response.status).toBe(201)
+    expect(JSON.parse(String(fetchMock.mock.calls[0]![1]?.body))).toMatchObject({
+      type: "interactive", interactive: { type: "button", action: { buttons: [{ reply: { id, title: "Pedir simulação" } }] } },
+    })
+    const jobs: Promise<unknown>[] = []
+    await handleMetaPayload(env, {
+      object: "whatsapp_business_account",
+      entry: [{ id: "12345", changes: [{ field: "messages", value: {
+        metadata: { phone_number_id: "98765" },
+        messages: [{ id: "wamid.finance-click", from: "15551234567", type: "interactive",
+          interactive: { type: "button_reply", button_reply: { id, title: "Pedir simulação" } },
+          timestamp: String(Math.floor(Date.now() / 1000)) }],
+      } }] }],
+    }, "finance-click-hash", (job) => { jobs.push(job) })
+    await Promise.all(jobs)
+    expect(db.prepare("SELECT priority FROM financing_requests").get()).toMatchObject({ priority: 1 })
+    expect(db.prepare("SELECT priority,human_requested_at,ai_state FROM conversations").get())
+      .toMatchObject({ priority: 1, human_requested_at: expect.any(String), ai_state: "IA_ATIVA" })
+    expect(JSON.parse(String(fetchMock.mock.calls[1]![1]?.body)).text.body).toContain("pedido de simulação")
+    db.close()
+  })
+
   it("envia o menu interativo pela API e não repete o mesmo envio", async () => {
     const { db, env } = setup()
     env.ENCRYPTION_KEY = btoa("01234567890123456789012345678901")

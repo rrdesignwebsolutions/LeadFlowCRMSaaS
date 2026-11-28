@@ -84,6 +84,19 @@ function setup() {
 }
 
 describe("validação de fluxos", () => {
+  it("simula o formulário prioritário sem gravar evento nem avisar equipe", async () => {
+    const { db, call } = setup()
+    db.exec("INSERT INTO priority_form_settings(organization_id,enabled) VALUES('org',1)")
+    db.prepare("INSERT INTO workflows(id,organization_id,name,status,draft_json) VALUES('goo','org','Theo','draft',?)")
+      .run(JSON.stringify(GOO_THEO_WORKFLOW))
+    const message = "Nome: Cliente\nTelefone: 31999999999\nModelo de interesse: TERA\nForma de pagamento: Financiamento\nNome limpo (autodeclarado): Sim\nBom score (autodeclarado): Sim\nPrazo de compra: O quanto antes."
+    const response = await call("/goo/test", "POST", { message, firstMessage: true })
+    expect(await response?.json()).toMatchObject({ priorityFormMatched: true, sideEffects: false })
+    expect(db.prepare("SELECT COUNT(*) count FROM priority_form_events").get()).toMatchObject({ count: 0 })
+    expect(db.prepare("SELECT human_requested_at AS requested FROM conversations").get()).toMatchObject({ requested: null })
+    db.close()
+  })
+
   it("valida os limites e a unicidade das opções do menu", () => {
     const definition = structuredClone(GOO_THEO_WORKFLOW)
     const menu = definition.nodes.find((node) => node.kind === "send_list")!
@@ -205,7 +218,7 @@ describe("API de fluxos", () => {
     db.prepare("INSERT INTO workflows(id,organization_id,name,status,draft_json) VALUES('goo','org','Theo','draft',?)")
       .run(JSON.stringify(GOO_THEO_WORKFLOW))
     const fetchMock = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) =>
-      new Response(JSON.stringify({ output: [{ type: "message", content: [{ type: "output_text", text: JSON.stringify({ reply: "Posso explicar o financiamento.", handoff: true }) }] }] })))
+      new Response(JSON.stringify({ output: [{ type: "message", content: [{ type: "output_text", text: JSON.stringify({ reply: "Posso explicar o financiamento.", handoff: true, offerFinancingSimulation: false }) }] }] })))
     vi.stubGlobal("fetch", fetchMock)
     const response = await call("/goo/test", "POST", { message: "Como funciona o financiamento?", firstMessage: true, aiPreview: true, history: [] })
     expect(await response?.json()).toMatchObject({ aiReply: "Posso explicar o financiamento.", aiHandoff: true, sideEffects: false })

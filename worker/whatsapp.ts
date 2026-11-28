@@ -6,6 +6,9 @@ import { effectiveLeadStatus } from "./lead-status"
 
 import { executeInboundWorkflows } from "./workflows"
 
+import { applyPriorityForm } from "./priority-form"
+import { registerFinancingRequest } from "./financing-request"
+
 const DEFAULT_GRAPH_VERSION = "v26.0"
 
 const WINDOW_MS = 24 * 60 * 60 * 1000
@@ -1549,6 +1552,23 @@ export async function processWhatsAppJob(env: Env, jobId: string) {
 
       attempt: job.attempts,
     })
+
+    await applyPriorityForm(env, job.organizationId, job.conversationId, job.inboundExternalId)
+
+    if (await registerFinancingRequest(env, job.organizationId, job.conversationId, job.inboundExternalId)) {
+      const sent = await sendText(
+        env, { userId: "", organizationId: job.organizationId, role: "ai" },
+        job.conversationId,
+        "Seu pedido de simulação de financiamento foi registrado para a equipe. A simulação e a aprovação dependem da análise do banco.",
+        { aiReplyKey: `ai:${job.inboundExternalId}:financing-confirmation` },
+      )
+      if (!sent.ok) throw new Error(`confirmação do pedido de simulação falhou (${sent.status})`)
+      await env.DB.prepare(
+        `UPDATE whatsapp_processing_jobs SET status='completed',locked_until=NULL,
+         error_summary=NULL,updated_at=CURRENT_TIMESTAMP WHERE id=? AND status='processing'`,
+      ).bind(jobId).run()
+      return
+    }
 
     let replied = await autoReply(
       env,
@@ -3911,6 +3931,7 @@ export async function sendText(
 
   options: {
     talkButton?: boolean
+    financingButtonId?: string
 
     assignmentRevision?: number
 
@@ -4111,7 +4132,7 @@ export async function sendText(
                 action: { button: options.list.button, sections: [{ title: "Atendimento", rows: options.list.rows }] },
               },
             }
-          : options.talkButton && body.length <= 1024
+          : (options.financingButtonId || options.talkButton) && body.length <= 1024
           ? {
               type: "interactive",
 
@@ -4126,9 +4147,9 @@ export async function sendText(
                       type: "reply",
 
                       reply: {
-                        id: TALK_TO_HUMAN_ID,
+                        id: options.financingButtonId ?? TALK_TO_HUMAN_ID,
 
-                        title: "Falar com vendedor",
+                        title: options.financingButtonId ? "Pedir simulação" : "Falar com vendedor",
                       },
                     },
                   ],

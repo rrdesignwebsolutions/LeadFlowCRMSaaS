@@ -24,6 +24,7 @@ function setup(
   leadStatus = "in_service",
   score = 35,
   purchaseReadiness: "ready_now" | "considering" | "future" | "unknown" = "ready_now",
+  financing?: { offerFinancingSimulation: boolean; financingNameClean: boolean; financingGoodScore: boolean },
 ) {
   const db = new DatabaseSync(":memory:")
   for (const file of readdirSync("migrations").filter((name) => name.endsWith(".sql")).sort())
@@ -53,7 +54,7 @@ function setup(
   }
   vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({
     output: [{ type: "message", content: [{ type: "output_text", text: JSON.stringify({
-      reply: "Olá!", handoff: false, offerSalesperson: false,
+      reply: "Olá!", handoff: false, offerSalesperson: false, ...financing,
       lead: { status: leadStatus, score, summary: null, productInterest: null,
         mainInterest: null, budgetRange: null, paymentMethod: null, purchaseTimeline: null,
         purchaseReadiness, paymentViability },
@@ -68,6 +69,29 @@ afterEach(() => {
 })
 
 describe("atribuição com SQL real", () => {
+  it("oferece o botão em pedido de financiamento e guarda critérios autodeclarados", async () => {
+    const { db, env } = setup("viable", "hot", 80, "ready_now", {
+      offerFinancingSimulation: true, financingNameClean: true, financingGoodScore: true,
+    })
+    db.exec("INSERT INTO priority_form_settings(organization_id,enabled) VALUES('org',1)")
+    await autoReply(env, "org", "conv", "wamid")
+    const offer = db.prepare("SELECT id,priority_eligible FROM financing_offers").get() as { id: string; priority_eligible: number }
+    expect(offer.priority_eligible).toBe(1)
+    expect(offer.id).toMatch(/^finance_/)
+    expect(vi.mocked(sendText).mock.calls[0][4]).toMatchObject({ financingButtonId: offer.id })
+    db.close()
+  })
+
+  it("não rebaixa o formulário prioritário ao responder ou classificar a mesma mensagem", async () => {
+    const { db, env } = setup("unknown", "qualified", 55, "considering")
+    db.exec("UPDATE leads SET status='hot',ai_score=70; INSERT INTO priority_form_events(organization_id,conversation_id,inbound_external_id) VALUES('org','conv','wamid')")
+    await autoReply(env, "org", "conv", "wamid")
+    await classifyLead(env, "org", "conv", "wamid")
+    expect(db.prepare("SELECT status,ai_score FROM leads").get()).toMatchObject({ status: "hot", ai_score: 70 })
+    expect(sendText).toHaveBeenCalledOnce()
+    db.close()
+  })
+
   it("não pausa a IA apenas porque a conversa foi atribuída a uma pessoa", async () => {
     const { db, env } = setup()
     db.exec("UPDATE conversations SET assigned_to='agent' WHERE id='conv'")

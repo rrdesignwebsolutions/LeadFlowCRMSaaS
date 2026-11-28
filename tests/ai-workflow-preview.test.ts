@@ -67,8 +67,8 @@ function setup(options: { missingProfile?: boolean; key?: string; knowledge?: st
 function response(output: unknown[]) {
   return new Response(JSON.stringify({ output }), { status: 200 })
 }
-function message(text: string, handoff = false) {
-  return { type: "message", content: [{ type: "output_text", text: JSON.stringify({ reply: text, handoff }) }] }
+function message(text: string, handoff = false, offerFinancingSimulation = false) {
+  return { type: "message", content: [{ type: "output_text", text: JSON.stringify({ reply: text, handoff, offerFinancingSimulation }) }] }
 }
 function call(name: string, id: string, args: object = {}) {
   return { type: "function_call", name, call_id: id, arguments: JSON.stringify(args) }
@@ -132,7 +132,7 @@ describe("previewWorkflowAI", () => {
       .mockResolvedValueOnce(response([message("Resposta real da IA")]))
 
     expect(await previewWorkflowAI(env, "org-a", [{ role: "user", text: "Quais modelos?" }]))
-      .toEqual({ reply: "Resposta real da IA", handoff: false })
+      .toEqual({ reply: "Resposta real da IA", handoff: false, offerFinancingSimulation: false })
     expect(reads).toHaveLength(2)
     expect(reads.every((read) => read.args[0] === "org-a" && /organization_id=\?/.test(read.sql))).toBe(true)
     expect(catalogEnabled).toHaveBeenCalledWith(env, "org-a")
@@ -218,11 +218,20 @@ describe("previewWorkflowAI", () => {
     const { env, run, batch, fetchMock } = setup()
     fetchMock.mockResolvedValueOnce(response([message("Vou confirmar com a equipe.", true)]))
     expect(await previewWorkflowAI(env, "org-a", [{ role: "user", text: "É compatível?" }]))
-      .toEqual({ reply: "Vou confirmar com a equipe.", handoff: true })
-    expect(request(fetchMock, 0).text.format.schema.required).toEqual(["reply", "handoff"])
+      .toEqual({ reply: "Vou confirmar com a equipe.", handoff: true, offerFinancingSimulation: false })
+    expect(request(fetchMock, 0).text.format.schema.required).toEqual(["reply", "handoff", "offerFinancingSimulation"])
     expect(run).not.toHaveBeenCalled()
     expect(batch).not.toHaveBeenCalled()
     fetchMock.mockResolvedValueOnce(response([{ type: "message", content: [{ type: "output_text", text: "não é JSON" }] }]))
     await expect(previewWorkflowAI(env, "org-a", [{ role: "user", text: "Oi" }])).rejects.toThrow("formato esperado")
+  })
+
+  it("mostra a opção de simulação apenas quando disponível, sem registrar pedido", async () => {
+    const { env, run, batch, fetchMock } = setup()
+    fetchMock.mockResolvedValueOnce(response([message("Clique para pedir a simulação.", false, true)]))
+    expect(await previewWorkflowAI(env, "org-a", [{ role: "user", text: "Quero simular financiamento" }], true))
+      .toMatchObject({ offerFinancingSimulation: true })
+    expect(run).not.toHaveBeenCalled()
+    expect(batch).not.toHaveBeenCalled()
   })
 })
