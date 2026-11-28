@@ -105,6 +105,9 @@ export function validateWorkflowDefinition(
     if (type === "condition" && kind === "menu_choice" &&
         (typeof config.choice !== "string" || !/^[\w-]{1,60}$/.test(config.choice)))
       return { error: "Escolha um identificador válido para a opção do menu." }
+    if (type === "action" && kind === "reply_with_ai" &&
+        config.skipSimpleGreeting !== undefined && typeof config.skipSimpleGreeting !== "boolean")
+      return { error: "A opção para ignorar saudações simples deve ser verdadeira ou falsa." }
     if (type === "action" && kind === "update_lead") {
       if (
         config.status !== undefined &&
@@ -300,7 +303,7 @@ export const GOO_THEO_WORKFLOW: WorkflowDefinition = {
       button: "Ver opções",
       rows: gooChoices.map(({ id, title }) => ({ id, title })),
     }, position: { x: 200, y: 460 } },
-    { id: "resposta-inicial", type: "action", kind: "reply_with_ai", config: { customLabel: "Theo: responder a primeira mensagem", continueAfterSend: true }, position: { x: 200, y: 650 } },
+    { id: "resposta-inicial", type: "action", kind: "reply_with_ai", config: { customLabel: "Theo: responder a primeira mensagem", continueAfterSend: true, skipSimpleGreeting: true }, position: { x: 200, y: 650 } },
     ...gooChoices.map((choice, index): WorkflowNode => ({
       id: `condicao-${index}`, type: "condition", kind: "menu_choice",
       config: { choice: choice.id, customLabel: choice.label },

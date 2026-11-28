@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from "react"
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react"
 
 import {
   Boxes,
@@ -48,6 +48,7 @@ import { applyBranding, BrandingSettings, type Branding } from "./Branding"
 
 import { ReportsView, TeamView } from "./TeamReports"
 import { readWorkspaceView, saveWorkspaceView, type View } from "./workspaceView"
+import { newHumanRequests, type HumanRequest } from "./humanNotifications"
 
 import {
   api,
@@ -316,6 +317,7 @@ function WorkspaceApp() {
 
   return (
     <Shell
+      key={`${me.organizationId}:${me.email}`}
       me={me}
       branding={branding}
       onBranding={updateBranding}
@@ -400,6 +402,13 @@ function Shell({
   })
 
   const [unread, setUnread] = useState(0)
+  const [humanRequests, setHumanRequests] = useState<HumanRequest[]>([])
+  const [notificationPermission, setNotificationPermission] = useState<NotificationPermission | "unsupported">(
+    () => "Notification" in window ? Notification.permission : "unsupported",
+  )
+  const [notificationError, setNotificationError] = useState("")
+  const seenHumanRequests = useRef<Map<string, string> | null>(null)
+  const refreshing = useRef(false)
 
   const go = (next: View) => {
     setView(next)
@@ -408,7 +417,9 @@ function Shell({
   }
 
   const refreshWa = useCallback(async () => {
-    const [integrationResult, conversationsResult] = await Promise.allSettled([
+    if (refreshing.current) return
+    refreshing.current = true
+    const [integrationResult, conversationsResult, requestsResult] = await Promise.allSettled([
       api<{
         integration: {
           status: string
@@ -418,7 +429,9 @@ function Shell({
       api<{
         results: Array<{ unread: number; humanRequestedAt?: string | null }>
       }>("/api/conversations"),
+      api<{ results: HumanRequest[] }>("/api/conversations/human-requests"),
     ])
+    refreshing.current = false
 
     if (integrationResult.status === "fulfilled") {
       const integration = integrationResult.value.integration
@@ -461,13 +474,43 @@ function Shell({
           : "request_failed",
       )
     }
-  }, [])
+    if (requestsResult.status === "fulfilled") {
+      setNotificationError((error) =>
+        error.startsWith("Não foi possível atualizar as solicitações") ? "" : error,
+      )
+      const { next, arrivals } = newHumanRequests(seenHumanRequests.current, requestsResult.value.results)
+      seenHumanRequests.current = next
+      setHumanRequests(requestsResult.value.results)
+      if ("Notification" in window && Notification.permission === "granted") {
+        for (const item of arrivals) {
+          try {
+            const notification = new Notification("Conversa precisa da equipe", {
+              body: `${item.name || item.phone} precisa de atendimento no AV Flow.`,
+              tag: `avflow-human-${me.organizationId}-${item.id}-${item.humanRequestedAt}`,
+            })
+            notification.onclick = () => {
+              window.focus()
+              setView("inbox")
+              saveWorkspaceView(me.organizationId, "inbox")
+              notification.close()
+            }
+          } catch (error) {
+            console.error("browser_notification_failed", error)
+            setNotificationError("Não foi possível exibir a notificação do navegador. Consulte a caixa de entrada.")
+          }
+        }
+      }
+    } else {
+      console.warn("human_requests_refresh_failed", requestsResult.reason instanceof ApiError ? requestsResult.reason.status : "request_failed")
+      setNotificationError("Não foi possível atualizar as solicitações de atendimento. Tente recarregar a página.")
+    }
+  }, [me.organizationId])
 
   useEffect(() => {
     void refreshWa()
 
     const timer = setInterval(() => {
-      if (!document.hidden) void refreshWa()
+      void refreshWa()
     }, 20000)
 
     return () => clearInterval(timer)
@@ -631,9 +674,28 @@ function Shell({
             <Menu size={21} />
           </button>
           <span className="header-title">{me.organization}</span>
+          {humanRequests.length > 0 && (
+            <button className="text-button" onClick={() => go("inbox")} aria-label={`${humanRequests.length} conversas precisam da equipe`}>
+              {humanRequests.length} {humanRequests.length === 1 ? "conversa precisa" : "conversas precisam"} da equipe
+            </button>
+          )}
+          {notificationPermission === "default" && (
+            <button className="text-button" onClick={() => {
+              void Notification.requestPermission().then((permission) => {
+                setNotificationPermission(permission)
+                if (permission === "denied") setNotificationError("Notificações do navegador bloqueadas. Altere a permissão nas configurações do navegador.")
+              }).catch((error: unknown) => {
+                console.error("browser_notification_permission_failed", error)
+                setNotificationError("Não foi possível solicitar permissão para notificações.")
+              })
+            }}>
+              Ativar notificações
+            </button>
+          )}
         </header>
 
         <div className={view === "inbox" ? "content inbox-content" : "content"}>
+          {notificationError && <p className="auth-error" role="alert">{notificationError}</p>}
           {view !== "inbox" && me.subscription.status === "trialing" && (
             <p className="callout" role="status">
               Teste grátis: {me.subscription.daysLeft}{" "}

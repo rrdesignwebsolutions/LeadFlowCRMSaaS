@@ -13,6 +13,7 @@ import {
   GOO_THEO_WORKFLOW,
   validateWorkflowDefinition,
 } from "../worker/workflow-model"
+import { whatsappRoutes } from "../worker/whatsapp"
 
 afterEach(() => vi.unstubAllGlobals())
 
@@ -152,10 +153,48 @@ describe("API de fluxos", () => {
     const { db, call } = setup()
     db.prepare("INSERT INTO workflows(id,organization_id,name,status,draft_json) VALUES('goo','org','Theo','draft',?)")
       .run(JSON.stringify(GOO_THEO_WORKFLOW))
-    const response = await call("/goo/test", "POST", { message: "Olá", firstMessage: true, aiPreview: true, history: [] })
+    const response = await call("/goo/test", "POST", { message: "Como funciona o financiamento?", firstMessage: true, aiPreview: true, history: [] })
     expect(response?.status).toBe(200)
     expect(await response?.json()).toMatchObject({ matched: true, aiError: expect.stringContaining("chave da OpenAI") })
     expect(db.prepare("SELECT COUNT(*) AS count FROM messages").get()).toMatchObject({ count: 1 })
+    db.close()
+  })
+
+  it.each(["oi", "Olá, tudo bem? 😊", "Bom dia!", "Oi, boa tarde", "Opa"])(
+    "envia só o menu para a saudação inicial %s, no teste e na execução",
+    async (message) => {
+      const { db, env, call } = setup()
+      env.OPENAI_API_KEY = "test-key"
+      db.exec("INSERT INTO ai_settings(organization_id,enabled) VALUES('org',1)")
+      db.prepare("INSERT INTO workflows(id,organization_id,name,status,draft_json,published_json) VALUES('goo','org','Theo','active',?,?)")
+        .run(JSON.stringify(GOO_THEO_WORKFLOW), JSON.stringify(GOO_THEO_WORKFLOW))
+      db.prepare("UPDATE messages SET body=? WHERE id='message'").run(message)
+      const fetchMock = vi.fn()
+      vi.stubGlobal("fetch", fetchMock)
+      const response = await call("/goo/test", "POST", { message, firstMessage: true, aiPreview: true, history: [] })
+      const simulation = await response!.json()
+      expect(simulation.aiReply).toBeUndefined()
+      expect(simulation.aiError).toBeUndefined()
+      expect(simulation.steps).toContainEqual(expect.objectContaining({ kind: "reply_with_ai", result: "IA não acionada: saudação simples" }))
+      const sendList = vi.fn(async () => {})
+      const actual = await executeInboundWorkflows(env, "org", "conversation", "inbound-1", {
+        async sendMessage() {}, sendList, async sendCatalog() {},
+      })
+      expect(actual).toMatchObject({ sentMessage: true, continueAfterSend: false })
+      expect(sendList).toHaveBeenCalledOnce()
+      expect(fetchMock).not.toHaveBeenCalled()
+      db.close()
+    },
+  )
+
+  it("não ignora perguntas que acompanham a saudação ou mensagens posteriores", async () => {
+    const { db, call } = setup()
+    db.prepare("INSERT INTO workflows(id,organization_id,name,status,draft_json) VALUES('goo','org','Theo','draft',?)")
+      .run(JSON.stringify(GOO_THEO_WORKFLOW))
+    for (const [message, firstMessage] of [["Oi, quanto custa?", true], ["Bom dia, quero o catálogo", true], ["Oi", false]] as const) {
+      const response = await call("/goo/test", "POST", { message, firstMessage, aiPreview: true, history: [] })
+      expect(await response?.json()).toMatchObject({ aiError: expect.stringContaining("chave da OpenAI") })
+    }
     db.close()
   })
 
@@ -166,14 +205,15 @@ describe("API de fluxos", () => {
     db.prepare("INSERT INTO workflows(id,organization_id,name,status,draft_json) VALUES('goo','org','Theo','draft',?)")
       .run(JSON.stringify(GOO_THEO_WORKFLOW))
     const fetchMock = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) =>
-      new Response(JSON.stringify({ output: [{ type: "message", content: [{ type: "output_text", text: "Posso explicar o financiamento." }] }] })))
+      new Response(JSON.stringify({ output: [{ type: "message", content: [{ type: "output_text", text: JSON.stringify({ reply: "Posso explicar o financiamento.", handoff: true }) }] }] })))
     vi.stubGlobal("fetch", fetchMock)
     const response = await call("/goo/test", "POST", { message: "Como funciona o financiamento?", firstMessage: true, aiPreview: true, history: [] })
-    expect(await response?.json()).toMatchObject({ aiReply: "Posso explicar o financiamento.", sideEffects: false })
+    expect(await response?.json()).toMatchObject({ aiReply: "Posso explicar o financiamento.", aiHandoff: true, sideEffects: false })
+    expect(db.prepare("SELECT human_requested_at AS requested FROM conversations WHERE id='conversation'").get()).toMatchObject({ requested: null })
     const payload = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body))
     expect(payload.input).toEqual([
-      expect.objectContaining({ role: "user", content: [expect.objectContaining({ text: "Como funciona o financiamento?" })] }),
-      expect.objectContaining({ role: "assistant", content: [expect.objectContaining({ text: expect.stringContaining("Sou Theo") })] }),
+      expect.objectContaining({ role: "user", content: [expect.objectContaining({ type: "input_text", text: "Como funciona o financiamento?" })] }),
+      expect.objectContaining({ role: "assistant", content: [expect.objectContaining({ type: "output_text", text: expect.stringContaining("Sou Theo") })] }),
     ])
     expect(db.prepare("SELECT COUNT(*) AS count FROM messages").get()).toMatchObject({ count: 1 })
     expect(db.prepare("SELECT COUNT(*) AS count FROM workflow_runs").get()).toMatchObject({ count: 0 })
@@ -383,6 +423,30 @@ describe("API de fluxos", () => {
 })
 
 describe("execução de fluxos", () => {
+  it("sinaliza uma atribuição à equipe e restringe os avisos à empresa", async () => {
+    const { db, env, auth } = setup()
+    const definition = {
+      nodes: [
+        { id: "trigger", type: "trigger", kind: "message_received", config: {} },
+        { id: "handoff", type: "action", kind: "assign_to_human", config: { assigneeId: "admin" } },
+      ],
+      edges: [{ id: "edge", source: "trigger", target: "handoff" }],
+    }
+    db.prepare("INSERT INTO workflows(id,organization_id,name,status,draft_json,published_json,version) VALUES('assigned','org','Equipe','active',?,?,1)")
+      .run(JSON.stringify(definition), JSON.stringify(definition))
+    await executeInboundWorkflows(env, "org", "conversation", "inbound-1", {
+      async sendMessage() {},
+    })
+    expect(db.prepare("SELECT ai_state,assigned_to,human_requested_at FROM conversations WHERE id='conversation'").get())
+      .toMatchObject({ ai_state: "HUMANO", assigned_to: "admin", human_requested_at: expect.any(String) })
+    const url = new URL("https://example.com/api/conversations/human-requests")
+    const response = await whatsappRoutes(new Request(url), env, url, auth)
+    expect(await response?.json()).toMatchObject({ results: [{ id: "conversation", name: "Cliente" }] })
+    const other = await whatsappRoutes(new Request(url), env, url, { ...auth, organizationId: "other" })
+    expect(await other?.json()).toMatchObject({ results: [] })
+    db.close()
+  })
+
   it("encaminha cada opção do menu GoO e não reenvia o menu após o primeiro contato", async () => {
     const { db, env, call } = setup()
     expect(validateWorkflowDefinition(GOO_THEO_WORKFLOW).error).toBeUndefined()

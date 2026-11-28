@@ -4454,6 +4454,15 @@ export async function whatsappRoutes(
     }
   }
 
+  if (path === "/api/conversations/human-requests" && request.method === "GET") {
+    return json(await env.DB.prepare(
+      `SELECT c.id,c.human_requested_at humanRequestedAt,ct.name,ct.phone_e164 phone
+       FROM conversations c JOIN contacts ct ON ct.id=c.contact_id AND ct.organization_id=c.organization_id
+       WHERE c.organization_id=? AND c.human_requested_at IS NOT NULL
+       ORDER BY c.human_requested_at DESC`,
+    ).bind(org).all())
+  }
+
   if (path === "/api/conversations" && request.method === "GET") {
     return json(
       await env.DB.prepare(`SELECT c.id,c.unread_count unread,c.last_message_at lastMessageAt,c.human_requested_at humanRequestedAt,c.priority priority,c.assigned_to assignedTo,c.ai_state aiState,ct.name,ct.phone_e164 phone,

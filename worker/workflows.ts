@@ -72,6 +72,13 @@ export async function hasActiveMenuWorkflow(env: Env, organizationId: string) {
 const asText = (value: unknown, max: number) =>
   typeof value === "string" ? value.trim().slice(0, max) : ""
 
+function skipSimpleGreeting(node: WorkflowNode, context: RuntimeContext) {
+  if (node.config.skipSimpleGreeting !== true || !context.firstMessage || context.messageType !== "text") return false
+  const text = context.message.normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, " ").replace(/\s+/g, " ").trim()
+  return /^(?:(?:oi+|ola+|opa+|e ai|alo+|bom dia|boa tarde|boa noite|tudo bem|tudo bom|como vai|como voce esta|por favor)\s*)+$/.test(text)
+}
+
 function interpolate(template: string, context: RuntimeContext) {
   return template
     .replaceAll("{{contact.name}}", context.contactName ?? "Olá")
@@ -306,8 +313,8 @@ async function executeWorkflow(
         .first<{ status: string }>()
       if (prior?.status === "completed") {
         if (node.kind === "send_message" || node.kind === "send_list" || node.kind === "send_catalog") sentMessage = true
-        if (node.kind === "reply_with_ai") reachedAI = true
-        if (node.kind === "reply_with_ai" && node.config.continueAfterSend === true) continueAfterSend = true
+        if (node.kind === "reply_with_ai" && !skipSimpleGreeting(node, context)) reachedAI = true
+        if (node.kind === "reply_with_ai" && node.config.continueAfterSend === true && !skipSimpleGreeting(node, context)) continueAfterSend = true
         const condition = node.type === "condition"
           ? await env.DB.prepare(
               `SELECT details_json FROM workflow_run_steps
@@ -437,11 +444,12 @@ async function executeWorkflow(
             throw new Error("O responsável não pertence a esta empresa ou está inativo.")
           await env.DB.prepare(
             `UPDATE conversations SET assigned_to=?,ai_state='HUMANO',
-             assignment_revision=assignment_revision+1,updated_at=CURRENT_TIMESTAMP
+             human_requested_at=COALESCE(human_requested_at,CURRENT_TIMESTAMP),
+             assignment_revision=assignment_revision+CASE WHEN assigned_to IS NOT ? OR ai_state<>'HUMANO' THEN 1 ELSE 0 END,updated_at=CURRENT_TIMESTAMP
              WHERE id=? AND organization_id=?
-               AND (assigned_to IS NOT ? OR ai_state<>'HUMANO')`,
+               AND (assigned_to IS NOT ? OR ai_state<>'HUMANO' OR human_requested_at IS NULL)`,
           )
-            .bind(assigneeId, conversationId, organizationId, assigneeId)
+            .bind(assigneeId, assigneeId, conversationId, organizationId, assigneeId)
             .run()
           assignedHuman = true
         } else {
@@ -460,10 +468,11 @@ async function executeWorkflow(
         })
         if (assignedHuman) break
       } else if (node.kind === "reply_with_ai") {
-        reachedAI = true
-        if (node.config.continueAfterSend === true) continueAfterSend = true
+        const skip = skipSimpleGreeting(node, context)
+        if (!skip) reachedAI = true
+        if (!skip && node.config.continueAfterSend === true) continueAfterSend = true
         await writeStep(env, organizationId, runId, node, "completed", {
-          delegatedToAI: true,
+          delegatedToAI: !skip,
         })
       } else if (node.kind === "stop") {
         await writeStep(env, organizationId, runId, node, "completed", {
@@ -610,7 +619,9 @@ function simulate(
       matched = conditionMatches(node, context)
       result = matched ? "ramo verdadeiro" : "ramo falso"
     } else if (node.type === "action") {
-      result = `ação simulada: ${node.kind}`
+      result = node.kind === "reply_with_ai" && skipSimpleGreeting(node, context)
+        ? "IA não acionada: saudação simples"
+        : `ação simulada: ${node.kind}`
     }
     steps.push({ id: node.id, kind: node.kind, result })
     if (node.kind === "stop" || (node.kind === "assign_to_human" &&
@@ -869,7 +880,8 @@ export async function workflowRoutes(
       )
     let aiReply: string | undefined
     let aiError: string | undefined
-    const aiIndex = simulation.steps.findIndex((step) => step.kind === "reply_with_ai")
+    let aiHandoff = false
+    const aiIndex = simulation.steps.findIndex((step) => step.kind === "reply_with_ai" && step.result !== "IA não acionada: saudação simples")
     const node = aiIndex >= 0 ? definition.nodes.find((item) => item.id === simulation.steps[aiIndex]?.id) : undefined
     const previousSteps = simulation.steps.slice(0, aiIndex)
     const priorHuman = previousSteps.some((step) => {
@@ -894,11 +906,13 @@ export async function workflowRoutes(
             .replaceAll("{{message.text}}", message)
           return text ? [{ role: "assistant" as const, text }] : []
         })
-        aiReply = await previewWorkflowAI(env, org, [
+        const preview = await previewWorkflowAI(env, org, [
           ...body.history.map((entry) => ({ role: entry.role as "user" | "assistant", text: entry.text as string })),
           { role: "user", text: message },
           ...priorMessages,
         ])
+        aiReply = preview.reply
+        aiHandoff = preview.handoff
       } catch (error) {
         console.error("workflow_ai_preview_failed", { organizationId: org, workflowId, error: error instanceof Error ? error.message : "unknown" })
         const messages: Record<AIServiceError["code"], string> = {
@@ -920,7 +934,7 @@ export async function workflowRoutes(
     } else if (body.aiPreview === true && aiIndex >= 0) {
       aiError = "A IA não responderia nesta etapa porque o fluxo já enviou uma mensagem ou encaminhou a conversa."
     }
-    return json({ mode: "simulation", sideEffects: false, ...simulation, ...(aiReply ? { aiReply } : {}), ...(aiError ? { aiError } : {}) })
+    return json({ mode: "simulation", sideEffects: false, ...simulation, ...(aiReply ? { aiReply, aiHandoff } : {}), ...(aiError ? { aiError } : {}) })
   }
 
   if (!action && request.method === "DELETE") {

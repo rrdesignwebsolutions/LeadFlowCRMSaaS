@@ -813,7 +813,7 @@ export default function Inbox({
                       )}
                       {conversation.humanRequestedAt && (
                             <span className="inbox-human">
-                              Quer falar com vendedor
+                              Precisa da equipe
                             </span>
                       )}
                       {conversation.leadStatus &&

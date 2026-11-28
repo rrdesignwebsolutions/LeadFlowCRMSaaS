@@ -547,7 +547,7 @@ export async function previewWorkflowAI(
   env: Env,
   organizationId: string,
   history: Array<{ role: "user" | "assistant"; text: string }>,
-): Promise<string> {
+): Promise<{ reply: string; handoff: boolean }> {
   if (!env.OPENAI_API_KEY) throw new AIServiceError("missing_key", "OPENAI_API_KEY não configurada")
 
   const settings = await env.DB.prepare(
@@ -578,7 +578,7 @@ export async function previewWorkflowAI(
       throw new Error("Mensagem inválida no histórico de teste.")
     return {
       role: message.role,
-      content: [{ type: "input_text", text: message.text.slice(0, 4000) }],
+      content: [{ type: message.role === "assistant" ? "output_text" : "input_text", text: message.text.slice(0, 4000) }],
     }
   })
 
@@ -606,15 +606,25 @@ export async function previewWorkflowAI(
     imageFailures: new Map(),
   }
   let simulatedDelivery = false
-  const reply = (await llm(env, {
+  const raw = await llm(env, {
     instructions: `${systemPrompt(settings, settings.organization, knowledge, null, null, useCatalog)}
 
 MODO DE TESTE (prioridade sobre instruções de envio e encaminhamento)
 - Esta é uma simulação isolada. Nenhuma mensagem, catálogo ou foto será enviada, registrada ou enfileirada, e nenhum vendedor será acionado.
 - Ferramentas de envio apenas simulam a ação. Nunca afirme que algo foi enviado, entregue ou que a equipe foi avisada; explique que seria uma simulação.
 - Não afirme que dados do lead foram atualizados.
+- Use o campo handoff para indicar quando o atendimento real precisaria da equipe; não inclua nomes de campos ou metadados na resposta ao cliente.
 - Responda à mensagem mais recente do cliente, mesmo que o fluxo já tenha apresentado uma saudação ou menu depois dela; não repita essa apresentação.`,
     input,
+    schema: {
+      name: "simulacao_atendimento",
+      schema: {
+        type: "object",
+        additionalProperties: false,
+        properties: { reply: { type: "string" }, handoff: { type: "boolean" } },
+        required: ["reply", "handoff"],
+      },
+    },
     ...(useCatalog && {
       tools: catalogTools.map((tool) =>
         simulatedTools.has(tool.name)
@@ -637,13 +647,28 @@ MODO DE TESTE (prioridade sobre instruções de envio e encaminhamento)
         return runCatalogTool(env, organizationId, "", name, args, toolState)
       },
     }),
-  })).trim()
+  })
+  if (!raw.trim()) throw new AIServiceError("empty_response", "A IA não retornou uma resposta para o teste.")
+  let decision: unknown
+  try {
+    decision = JSON.parse(raw)
+  } catch {
+    throw new Error("Resposta da IA de teste fora do formato esperado.")
+  }
+  if (!decision || typeof decision !== "object" || !("reply" in decision) ||
+      typeof decision.reply !== "string" || !("handoff" in decision) ||
+      typeof decision.handoff !== "boolean")
+    throw new Error("Resposta da IA de teste fora do formato esperado.")
+  const reply = decision.reply.trim()
   if (!reply) throw new AIServiceError("empty_response", "A IA não retornou uma resposta para o teste.")
 
   const note = "\n\nSimulação: nenhum catálogo ou foto foi enviado, registrado ou enfileirado."
-  return simulatedDelivery
-    ? `${reply.slice(0, 4000 - note.length)}${note}`
-    : reply.slice(0, 4000)
+  return {
+    reply: simulatedDelivery
+      ? `${reply.slice(0, 4000 - note.length)}${note}`
+      : reply.slice(0, 4000),
+    handoff: decision.handoff,
+  }
 }
 
 export async function autoReply(
@@ -1435,7 +1460,7 @@ export async function requestHuman(
 
   await env.DB.batch([
     env.DB.prepare(
-      "UPDATE conversations SET human_requested_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP WHERE id=? AND organization_id=?",
+      "UPDATE conversations SET human_requested_at=COALESCE(human_requested_at,CURRENT_TIMESTAMP),updated_at=CURRENT_TIMESTAMP WHERE id=? AND organization_id=?",
     ).bind(conversationId, organizationId),
     env.DB.prepare(
       `UPDATE leads SET next_action='Cliente quer falar com o vendedor',updated_at=CURRENT_TIMESTAMP

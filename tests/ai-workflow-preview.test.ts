@@ -67,8 +67,8 @@ function setup(options: { missingProfile?: boolean; key?: string; knowledge?: st
 function response(output: unknown[]) {
   return new Response(JSON.stringify({ output }), { status: 200 })
 }
-function message(text: string) {
-  return { type: "message", content: [{ type: "output_text", text }] }
+function message(text: string, handoff = false) {
+  return { type: "message", content: [{ type: "output_text", text: JSON.stringify({ reply: text, handoff }) }] }
 }
 function call(name: string, id: string, args: object = {}) {
   return { type: "function_call", name, call_id: id, arguments: JSON.stringify(args) }
@@ -83,6 +83,20 @@ afterEach(() => {
 })
 
 describe("previewWorkflowAI", () => {
+  it("codifica mensagens anteriores do assistente como output_text", async () => {
+    const { env, fetchMock } = setup()
+    fetchMock.mockResolvedValueOnce(response([message("Resposta da IA")]))
+    await previewWorkflowAI(env, "org-a", [
+      { role: "user", text: "Oi" },
+      { role: "assistant", text: "Como posso ajudar?" },
+      { role: "user", text: "Financiamento" },
+    ])
+    expect(request(fetchMock, 0).input).toEqual([
+      { role: "user", content: [{ type: "input_text", text: "Oi" }] },
+      { role: "assistant", content: [{ type: "output_text", text: "Como posso ajudar?" }] },
+      { role: "user", content: [{ type: "input_text", text: "Financiamento" }] },
+    ])
+  })
   it.each([
     [401, "invalid_api_key", "authentication"],
     [429, "insufficient_quota", "quota"],
@@ -118,7 +132,7 @@ describe("previewWorkflowAI", () => {
       .mockResolvedValueOnce(response([message("Resposta real da IA")]))
 
     expect(await previewWorkflowAI(env, "org-a", [{ role: "user", text: "Quais modelos?" }]))
-      .toBe("Resposta real da IA")
+      .toEqual({ reply: "Resposta real da IA", handoff: false })
     expect(reads).toHaveLength(2)
     expect(reads.every((read) => read.args[0] === "org-a" && /organization_id=\?/.test(read.sql))).toBe(true)
     expect(catalogEnabled).toHaveBeenCalledWith(env, "org-a")
@@ -150,7 +164,7 @@ describe("previewWorkflowAI", () => {
       ]))
       .mockResolvedValueOnce(response([message("Posso mostrar as opções.")]))
     const result = await previewWorkflowAI(env, "org-a", [{ role: "user", text: "Envie fotos e catálogo" }])
-    expect(result).toContain("Simulação: nenhum catálogo ou foto foi enviado")
+    expect(result.reply).toContain("Simulação: nenhum catálogo ou foto foi enviado")
     const outputs = request(fetchMock, 1).input.filter((item: { type: string }) => item.type === "function_call_output")
     expect(JSON.parse(outputs[0].output)).toMatchObject({ simulado: true, enviadas: 0 })
     expect(JSON.parse(outputs[1].output)).toMatchObject({ simulado: true, enviadas: 0 })
@@ -170,7 +184,7 @@ describe("previewWorkflowAI", () => {
     const history = Array.from({ length: 25 }, (_, i) => ({
       role: "user" as const, text: `${i}:` + "x".repeat(5000),
     }))
-    expect((await previewWorkflowAI(env, "org-a", history)).length).toBe(4000)
+    expect((await previewWorkflowAI(env, "org-a", history)).reply.length).toBe(4000)
     const input = request(fetchMock, 0).input
     expect(input).toHaveLength(20)
     expect(input[0].content[0].text).toHaveLength(4000)
@@ -198,5 +212,17 @@ describe("previewWorkflowAI", () => {
     await expect(previewWorkflowAI(empty.env, "org-a", [])).rejects.toThrow("Histórico")
     empty.fetchMock.mockResolvedValueOnce(response([]))
     await expect(previewWorkflowAI(empty.env, "org-a", [{ role: "user", text: "Oi" }])).rejects.toThrow("não retornou")
+  })
+
+  it("retorna o encaminhamento separado da resposta e rejeita formato inválido sem efeitos", async () => {
+    const { env, run, batch, fetchMock } = setup()
+    fetchMock.mockResolvedValueOnce(response([message("Vou confirmar com a equipe.", true)]))
+    expect(await previewWorkflowAI(env, "org-a", [{ role: "user", text: "É compatível?" }]))
+      .toEqual({ reply: "Vou confirmar com a equipe.", handoff: true })
+    expect(request(fetchMock, 0).text.format.schema.required).toEqual(["reply", "handoff"])
+    expect(run).not.toHaveBeenCalled()
+    expect(batch).not.toHaveBeenCalled()
+    fetchMock.mockResolvedValueOnce(response([{ type: "message", content: [{ type: "output_text", text: "não é JSON" }] }]))
+    await expect(previewWorkflowAI(env, "org-a", [{ role: "user", text: "Oi" }])).rejects.toThrow("formato esperado")
   })
 })

@@ -64,6 +64,7 @@ type Simulation = {
   matched: boolean
   steps: Array<{ id: string; kind: string; result: string }>
   aiReply?: string
+  aiHandoff?: boolean
   aiError?: string
 }
 type TestLine = { id: string; role: "user" | "assistant" | "note" | "system"; text: string; options?: Array<{ id: string; title: string }> }
@@ -205,11 +206,14 @@ function previewOutputs(
     } else if (node.kind === "assign_to_human") {
       outputs.push({ id, role: "system", text: "A solicitação de atendimento humano foi simulada. Nenhuma pessoa foi notificada." })
     } else if (node.kind === "reply_with_ai") {
+      if (step.result === "IA não acionada: saudação simples") continue
       outputs.push({
         id,
         role: simulation.aiReply ? "assistant" : "system",
         text: simulation.aiReply ?? simulation.aiError ?? "A resposta da IA não foi solicitada neste teste.",
       })
+      if (simulation.aiReply && simulation.aiHandoff)
+        outputs.push({ id: `${id}-handoff`, role: "system", text: "Encaminhamento simulado: no atendimento real, a conversa seria sinalizada para a equipe. Nenhuma pessoa foi notificada neste teste." })
     } else if (node.kind === "stop") {
       outputs.push({ id, role: "system", text: "O fluxo foi encerrado nesta etapa." })
     } else {
@@ -1386,7 +1390,7 @@ export default function Workflows({ canEdit, organizationId }: { canEdit: boolea
                             <small className="muted">Sem ID, apenas sinaliza o pedido de atendimento humano.</small>
                           </label><label><span><input type="checkbox" checked={node.config.pauseAI === true} disabled={!canEdit} onChange={(event) => updateConfig(node, "pauseAI", event.target.checked)} /> Pausar IA ao solicitar equipe</span></label></>
                         )}
-                        {node.kind === "reply_with_ai" && <><p className="muted"><Bot size={15} className="mr-1 inline" />A IA usa o perfil, as instruções e a base de conhecimento.</p><label><span><input type="checkbox" checked={node.config.continueAfterSend === true} disabled={!canEdit} onChange={(event) => updateConfig(node, "continueAfterSend", event.target.checked)} /> Responder também após mensagem enviada pelo fluxo</span></label></>}
+                        {node.kind === "reply_with_ai" && <><p className="muted"><Bot size={15} className="mr-1 inline" />A IA usa o perfil, as instruções e a base de conhecimento.</p><label><span><input type="checkbox" checked={node.config.continueAfterSend === true} disabled={!canEdit} onChange={(event) => updateConfig(node, "continueAfterSend", event.target.checked)} /> Responder também após mensagem enviada pelo fluxo</span></label><label><span><input type="checkbox" checked={node.config.skipSimpleGreeting === true} disabled={!canEdit} onChange={(event) => updateConfig(node, "skipSimpleGreeting", event.target.checked)} /> Não responder à saudação simples no primeiro contato</span></label></>}
                         {node.type === "condition" && (
                           <div className="space-y-2 border-t border-line pt-3">
                             <label>Se verdadeiro →<select className="mt-1 w-full" value={trueTarget} disabled={!canEdit} onChange={(event) => updateConnection(node.id, "true", event.target.value)}>
