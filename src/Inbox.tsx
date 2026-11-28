@@ -37,6 +37,7 @@ import {
   type Team,
 } from "./api"
 import { displayMessage } from "./messageDisplay"
+import type { Branding } from "./Branding"
 import { QuickReplyForm, type QuickReply } from "./QuickReplies"
 import {
   clampSidebarWidth,
@@ -201,9 +202,11 @@ export default function Inbox({
   onRead,
   onExit,
   isAdmin,
+  branding,
 }: {
   connected: boolean
   isAdmin: boolean
+  branding: Branding | null
 
   onRead: () => void
   onExit: () => void
@@ -700,12 +703,12 @@ export default function Inbox({
     <div className="inbox-fullscreen">
       <div className="inbox-topbar">
         <div className="inbox-brand">
-          <span className="inbox-brand-mark">
-            <MessageCircle size={18} />
-          </span>
-          <b>
-            AV Flow <span>CRM</span>
-          </b>
+          <img className="inbox-brand-mark" src={branding?.logo ?? "/app-icon.png"} alt="" />
+          {branding?.displayName ? (
+            <b>{branding.displayName}</b>
+          ) : (
+            <b>AV Flow <span>CRM</span></b>
+          )}
           <i />
           <span>WhatsApp</span>
         </div>

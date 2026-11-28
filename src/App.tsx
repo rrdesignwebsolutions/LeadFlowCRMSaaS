@@ -799,6 +799,7 @@ function Shell({
             <InboxView
               connected={wa.connected}
               isAdmin={me.role === "admin"}
+              branding={branding}
               onRead={() => void refreshWa()}
               onExit={() => go("overview")}
             />
