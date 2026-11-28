@@ -437,14 +437,15 @@ describe("oferta de vendedor pela IA", () => {
       aiReplyKey: "ai:latest:text:0",
     })
 
-    it("preserva o horário da solicitação e não envia novamente o e-mail existente", async () => {
-      const { env, statements } = setup(decision(), 2, { requestedAt: "2026-01-01 10:00:00" })
-      await requestHuman(env, "org", "conversation", false)
-      expect(statements.some((sql) => sql.includes("COALESCE(human_requested_at,CURRENT_TIMESTAMP)"))).toBe(true)
-      expect(sendNotificationEmail).not.toHaveBeenCalled()
-      expect(sendText).not.toHaveBeenCalled()
-    })
     expect(statements.some((sql) => sql.includes("UPDATE conversations SET human_requested_at"))).toBe(true)
+  })
+
+  it("preserva o horário da solicitação e não envia novamente o e-mail existente", async () => {
+    const { env, statements } = setup(decision(), 2, { requestedAt: "2026-01-01 10:00:00" })
+    await requestHuman(env, "org", "conversation", false)
+    expect(statements.some((sql) => sql.includes("COALESCE(human_requested_at,CURRENT_TIMESTAMP)"))).toBe(true)
+    expect(sendNotificationEmail).not.toHaveBeenCalled()
+    expect(sendText).not.toHaveBeenCalled()
   })
 
   it("continua respondendo enquanto a conversa estiver atribuída mas não houver mensagem humana", async () => {
