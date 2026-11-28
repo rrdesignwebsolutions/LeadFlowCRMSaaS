@@ -215,6 +215,8 @@ export default function Inbox({
 
   const [query, setQuery] = useState("")
 
+  const [listFilter, setListFilter] = useState<"all" | "unread">("all")
+
   const [error, setError] = useState("")
 
   const [sending, setSending] = useState(false)
@@ -686,12 +688,12 @@ export default function Inbox({
   const active = list.find((conversation) => conversation.id === activeId)
 
   const filtered = list.filter((conversation) =>
+    (listFilter === "all" || conversation.unread > 0) &&
     `${conversation.name ?? ""} ${conversation.phone} ${conversation.preview ?? ""}`
-
       .toLocaleLowerCase()
-
       .includes(query.trim().toLocaleLowerCase()),
   )
+  const unreadConversations = list.filter((conversation) => conversation.unread > 0).length
 
   return (
     <div className="inbox-fullscreen">
@@ -736,10 +738,18 @@ export default function Inbox({
           <input
             value={query}
             onChange={(event) => setQuery(event.target.value)}
-            placeholder="Buscar conversa"
+            placeholder="Pesquisar conversa"
             aria-label="Buscar conversa"
           />
         </label>
+        <div className="inbox-filters" aria-label="Filtros de conversas">
+          <button type="button" className={listFilter === "all" ? "selected" : ""} aria-pressed={listFilter === "all"} onClick={() => setListFilter("all")}>
+            Todas
+          </button>
+          <button type="button" className={listFilter === "unread" ? "selected" : ""} aria-pressed={listFilter === "unread"} onClick={() => setListFilter("unread")}>
+            Não lidas{unreadConversations > 0 ? ` ${unreadConversations}` : ""}
+          </button>
+        </div>
         {error && !active && (
           <p className="inbox-error" role="alert">
             {error}
@@ -840,14 +850,18 @@ export default function Inbox({
             </span>
             <b>
               {list.length
-                ? "Nenhum resultado"
+                ? listFilter === "unread" && !query.trim()
+                  ? "Nenhuma conversa não lida"
+                  : "Nenhum resultado"
                 : connected
                   ? "Tudo tranquilo por aqui"
                   : "Conecte seu WhatsApp"}
             </b>
             <p>
               {list.length
-                ? "Tente buscar por outro nome ou telefone."
+                ? listFilter === "unread" && !query.trim()
+                  ? "As conversas não lidas aparecerão aqui."
+                  : "Tente buscar por outro nome ou telefone."
                 : connected
                   ? "Quando um cliente enviar uma mensagem, a conversa aparecerá aqui."
                   : "Conecte um número nas configurações para receber e responder mensagens."}

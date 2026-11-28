@@ -434,6 +434,52 @@ h3 { font: 700 14px var(--font-display); }
 .inbox-composer textarea { min-width: 0; flex: 1; height: 42px; max-height: 140px; padding: 11px 15px; border: 1px solid #e7ece9; border-radius: 22px; outline: 0; color: #26342c; background: #f7f9f8; font: inherit; font-size: 12px; line-height: 20px; resize: none; }
 .inbox-composer textarea:focus { border-color: #a4d5ba; background: #fff; box-shadow: 0 0 0 3px rgb(23 166 106 / 8%); }
 
+.inbox-fullscreen { background: #efeae2; }
+.inbox-topbar { height: 38px; min-height: 38px; padding: 0 16px; border-color: #e1e4e2; background: #f0f2f1; }
+.inbox-brand-mark { width: 23px; height: 23px; border-radius: 50%; }
+.inbox-exit { min-height: 28px; border: 0; background: transparent; }
+.inbox-sidebar { border-color: #e4e7e5; }
+.inbox-sidebar-head { padding: 22px 18px 16px; }
+.inbox-sidebar-head h2 { color: #17211c; font-size: 22px; }
+.inbox-sidebar-head > div > span { display: none; }
+.inbox-live { color: #66746d; background: #f0f2f1; }
+.inbox-search { height: 38px; margin: 0 16px 10px; padding: 0 13px; border: 0; border-radius: 9px; background: #f0f2f1; }
+.inbox-search input { font-size: 13px; }
+.inbox-filters { display: flex; gap: 8px; padding: 0 16px 14px; }
+.inbox-filters button { padding: 6px 12px; border: 0; border-radius: 18px; color: #66746d; background: #f0f2f1; font-size: 12px; }
+.inbox-filters button.selected { color: #08784b; background: #e1f4e8; }
+.inbox-filters button:focus-visible { outline: 2px solid #16885a; outline-offset: 2px; }
+.inbox-conversation { gap: 13px; min-height: 72px; padding: 10px 16px; border-top: 0; }
+.inbox-conversation:hover { background: #f5f6f6; }
+.inbox-conversation.selected { background: #ebeeec; }
+.inbox-avatar { width: 48px; height: 48px; }
+.inbox-conversation-copy { gap: 7px; }
+.inbox-conversation-top b { font-size: 14px; }
+.inbox-conversation-top time { font-size: 11px; }
+.inbox-conversation-bottom > span { font-size: 12px; }
+.inbox-resizer { background: #e9edeb; }
+.inbox-resizer::after { background: transparent; }
+.inbox-resizer:hover::after, .inbox-resizer:focus-visible::after { background: #91aa9c; }
+.inbox-chat { background-color: #efeae2; background-image: none; }
+.inbox-chat-head { min-height: 64px; padding: 8px 18px; border-color: #e2e6e3; background: #f0f2f1; }
+.inbox-contact b { font-size: 15px; }
+.inbox-message-area { gap: 5px; padding: 20px clamp(18px, 6vw, 72px); }
+.inbox-day-label { border: 0; border-radius: 7px; color: #66736c; font-size: 11px; }
+.inbox-bubble { max-width: min(76%, 570px); padding: 7px 10px 5px; border: 0; border-radius: 8px; box-shadow: 0 1px 2px rgb(0 0 0 / 10%); }
+.inbox-bubble.outbound { background: #d9fdd3; }
+.inbox-bubble p { color: #202c26; font-size: 14px; line-height: 1.4; }
+.inbox-message-meta { font-size: 10px; }
+.inbox-composer { gap: 6px; padding: 10px 16px; border: 0; background: #f0f2f1; }
+.inbox-composer textarea { min-height: 42px; padding: 11px 15px; border: 0; border-radius: 9px; background: #fff; font-size: 14px; }
+.inbox-composer textarea:focus { border: 0; background: #fff; box-shadow: none; }
+.inbox-send { color: #66746d; background: transparent; box-shadow: none; }
+.inbox-send:hover { color: #08784b; background: #e1ebe5; transform: none; }
+.inbox-welcome { background: #f0f2f1; }
+@media (max-width: 780px) {
+  .inbox-topbar { height: 38px; min-height: 38px; }
+  .inbox-message-area { padding: 18px 13px; }
+}
+
 .inbox-human { background: #dc2626; color: #fff; font-size: 10px; font-weight: 700; padding: 2px 6px; border-radius: 999px; white-space: nowrap; }
 .inbox-priority { flex: 0 0 auto; margin-left: 6px; padding: 2px 7px; border-radius: 999px; color: #8a4b00; background: #fff0c2; font-size: 9px; font-weight: 700; }
 
