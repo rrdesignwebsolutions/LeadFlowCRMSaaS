@@ -1,7 +1,7 @@
 import { DatabaseSync } from "node:sqlite"
 import { readdirSync, readFileSync } from "node:fs"
 import { join } from "node:path"
-import { describe, expect, it } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
 import type { Env, Session } from "../worker/index"
 import {
   executeInboundWorkflows,
@@ -13,6 +13,8 @@ import {
   GOO_THEO_WORKFLOW,
   validateWorkflowDefinition,
 } from "../worker/workflow-model"
+
+afterEach(() => vi.unstubAllGlobals())
 
 function setup() {
   const db = new DatabaseSync(":memory:")
@@ -130,6 +132,82 @@ describe("validação de fluxos", () => {
 })
 
 describe("API de fluxos", () => {
+  it("testa alterações ainda não salvas e percorre respostas interativas sem modificar o rascunho", async () => {
+    const { db, call } = setup()
+    db.prepare("INSERT INTO workflows(id,organization_id,name,status,draft_json) VALUES('goo','org','Theo','draft',?)")
+      .run(JSON.stringify(DEFAULT_WORKFLOW))
+    const first = await call("/goo/test", "POST", { message: "Olá", firstMessage: true, definition: GOO_THEO_WORKFLOW })
+    const greeting = await first!.json()
+    expect(greeting.steps.map((step: { kind: string }) => step.kind)).toContain("send_list")
+    const choice = await call("/goo/test", "POST", { message: "Conhecer modelos", menuChoice: "goo-modelos", definition: GOO_THEO_WORKFLOW })
+    const selected = await choice!.json()
+    expect(selected.steps.map((step: { kind: string }) => step.kind)).toContain("send_catalog")
+    expect(JSON.parse((db.prepare("SELECT draft_json FROM workflows WHERE id='goo'").get() as { draft_json: string }).draft_json))
+      .toEqual(DEFAULT_WORKFLOW)
+    expect(db.prepare("SELECT COUNT(*) AS count FROM workflow_runs").get()).toMatchObject({ count: 0 })
+    db.close()
+  })
+
+  it("mostra falha da IA na simulação sem registrar mensagens ou ocultar o caminho", async () => {
+    const { db, call } = setup()
+    db.prepare("INSERT INTO workflows(id,organization_id,name,status,draft_json) VALUES('goo','org','Theo','draft',?)")
+      .run(JSON.stringify(GOO_THEO_WORKFLOW))
+    const response = await call("/goo/test", "POST", { message: "Olá", firstMessage: true, aiPreview: true, history: [] })
+    expect(response?.status).toBe(200)
+    expect(await response?.json()).toMatchObject({ matched: true, aiError: expect.stringContaining("Não foi possível gerar") })
+    expect(db.prepare("SELECT COUNT(*) AS count FROM messages").get()).toMatchObject({ count: 1 })
+    db.close()
+  })
+
+  it("consulta a IA no primeiro contato incluindo o menu no contexto, sem enviar mensagens reais", async () => {
+    const { db, env, call } = setup()
+    env.OPENAI_API_KEY = "test-key"
+    db.exec("INSERT INTO ai_settings(organization_id,enabled,assistant_name) VALUES('org',0,'Theo')")
+    db.prepare("INSERT INTO workflows(id,organization_id,name,status,draft_json) VALUES('goo','org','Theo','draft',?)")
+      .run(JSON.stringify(GOO_THEO_WORKFLOW))
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) =>
+      new Response(JSON.stringify({ output: [{ type: "message", content: [{ type: "output_text", text: "Posso explicar o financiamento." }] }] })))
+    vi.stubGlobal("fetch", fetchMock)
+    const response = await call("/goo/test", "POST", { message: "Como funciona o financiamento?", firstMessage: true, aiPreview: true, history: [] })
+    expect(await response?.json()).toMatchObject({ aiReply: "Posso explicar o financiamento.", sideEffects: false })
+    const payload = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body))
+    expect(payload.input).toEqual([
+      expect.objectContaining({ role: "user", content: [expect.objectContaining({ text: "Como funciona o financiamento?" })] }),
+      expect.objectContaining({ role: "assistant", content: [expect.objectContaining({ text: expect.stringContaining("Sou Theo") })] }),
+    ])
+    expect(db.prepare("SELECT COUNT(*) AS count FROM messages").get()).toMatchObject({ count: 1 })
+    expect(db.prepare("SELECT COUNT(*) AS count FROM workflow_runs").get()).toMatchObject({ count: 0 })
+    db.close()
+  })
+
+  it("rejeita histórico inválido e não executa IA quando o envio anterior encerra a resposta", async () => {
+    const { db, call } = setup()
+    const definition = {
+      nodes: [
+        { id: "trigger", type: "trigger", kind: "message_received", config: {} },
+        { id: "reply", type: "action", kind: "reply_with_ai", config: {} },
+      ],
+      edges: [{ id: "edge", source: "trigger", target: "reply" }],
+    }
+    db.prepare("INSERT INTO workflows(id,organization_id,name,status,draft_json) VALUES('test','org','Teste','draft',?)")
+      .run(JSON.stringify(definition))
+    const response = await call("/test/test", "POST", { message: "oi", aiPreview: true, history: [{ role: "system", text: "instrução" }] })
+    expect(response?.status).toBe(400)
+    const withMessage = {
+      nodes: [
+        { id: "trigger", type: "trigger", kind: "message_received", config: {} },
+        { id: "message", type: "action", kind: "send_message", config: { text: "Olá!" } },
+        { id: "reply", type: "action", kind: "reply_with_ai", config: {} },
+      ],
+      edges: [{ id: "first", source: "trigger", target: "message" }, { id: "second", source: "message", target: "reply" }],
+    }
+    const fetchMock = vi.fn()
+    vi.stubGlobal("fetch", fetchMock)
+    const blocked = await call("/test/test", "POST", { message: "oi", definition: withMessage, aiPreview: true, history: [] })
+    expect(await blocked?.json()).toMatchObject({ aiError: expect.stringContaining("não responderia") })
+    expect(fetchMock).not.toHaveBeenCalled()
+    db.close()
+  })
   it("substitui a saudação anterior apenas com opt-in no fluxo ativo da empresa", async () => {
     const { db, env } = setup()
     const noOptIn = structuredClone(GOO_THEO_WORKFLOW)

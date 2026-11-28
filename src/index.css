@@ -798,6 +798,11 @@ h3 { font: 700 14px var(--font-display); }
 .workflow-test-definitions { min-height: 0; flex: 1; overflow: auto; padding: 23px 20px; color: #435149; }
 .workflow-test-definitions h2 { font-size: 15px; }
 .workflow-test-definitions > p { margin: 6px 0 19px; color: #78857d; font-size: 10px; line-height: 1.5; }
+.workflow-test-options { display: grid; gap: 5px; margin-top: 10px; }
+.workflow-test-options button { padding: 8px; border: 1px solid #b8d5f7; border-radius: 6px; color: #176bc3; background: #fff; cursor: pointer; text-align: left; }
+.workflow-test-options button:hover:not(:disabled) { background: #edf6ff; }
+.workflow-test-options button:disabled { opacity: .6; cursor: default; }
+.workflow-test-powered button { border: 0; color: #176bc3; background: none; cursor: pointer; text-decoration: underline; }
 .workflow-test-definitions > label:not(.workflow-test-check) { display: grid; gap: 6px; margin-bottom: 16px; color: #56665c; font-size: 10px; font-weight: 600; }
 .workflow-test-definitions select { height: 36px; padding: 0 9px; border: 1px solid #dfe7e2; border-radius: 7px; background: #fff; font-size: 10px; }
 .workflow-test-check { display: flex; align-items: center; gap: 8px; margin: 12px 0; color: #526158; font-size: 10px; }

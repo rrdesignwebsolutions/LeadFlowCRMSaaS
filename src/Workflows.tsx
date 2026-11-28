@@ -63,8 +63,10 @@ type Simulation = {
   sideEffects: boolean
   matched: boolean
   steps: Array<{ id: string; kind: string; result: string }>
+  aiReply?: string
+  aiError?: string
 }
-type TestLine = { id: string; role: "user" | "assistant" | "note" | "system"; text: string }
+type TestLine = { id: string; role: "user" | "assistant" | "note" | "system"; text: string; options?: Array<{ id: string; title: string }> }
 
 const types: Record<NodeType, Array<{ value: string; label: string }>> = {
   trigger: [
@@ -181,7 +183,7 @@ function previewOutputs(
   for (const step of simulation.steps) {
     const node = nodes.get(step.id)
     if (!node || node.type !== "action") continue
-    const id = `${step.id}-${outputs.length}`
+    const id = `${step.id}-${crypto.randomUUID()}`
     if (node.kind === "send_message") {
       outputs.push({
         id,
@@ -193,16 +195,20 @@ function previewOutputs(
       })
     } else if (node.kind === "send_list") {
       const rows = Array.isArray(node.config.rows) ? node.config.rows : []
-      outputs.push({ id, role: "assistant", text: `${String(node.config.text ?? "")}\n\n${rows.map((row: { title?: string }) => `• ${row.title ?? ""}`).join("\n")}\n\n[Menu simulado: nenhuma mensagem foi enviada.]` })
+      const options = rows.filter((row): row is { id: string; title: string } =>
+        !!row && typeof row === "object" && typeof row.id === "string" && typeof row.title === "string")
+      outputs.push({ id, role: "assistant", text: String(node.config.text ?? ""), options })
     } else if (node.kind === "send_catalog") {
       outputs.push({ id, role: "system", text: "O catálogo completo seria enviado no atendimento real. Esta simulação não envia produtos." })
     } else if (node.kind === "private_note") {
       outputs.push({ id, role: "note", text: String(node.config.text ?? "Nota privada") })
+    } else if (node.kind === "assign_to_human") {
+      outputs.push({ id, role: "system", text: "A solicitação de atendimento humano foi simulada. Nenhuma pessoa foi notificada." })
     } else if (node.kind === "reply_with_ai") {
       outputs.push({
         id,
-        role: "system",
-        text: "Este caminho continuaria com a IA no atendimento real. O teste não chama a IA nem envia mensagens.",
+        role: simulation.aiReply ? "assistant" : "system",
+        text: simulation.aiReply ?? simulation.aiError ?? "A resposta da IA não foi solicitada neste teste.",
       })
     } else if (node.kind === "stop") {
       outputs.push({ id, role: "system", text: "O fluxo foi encerrado nesta etapa." })
@@ -238,7 +244,7 @@ type WorkflowCanvasProps = {
   onConnect: (targetId: string) => void
   onAddNode: (type: NodeType, kind: string, config?: Record<string, unknown>) => void
   onZoom: (amount: number) => void
-  onReset: () => void
+  onReset: (zoom: number) => void
 }
 
 function WorkflowCanvas({
@@ -333,6 +339,43 @@ function WorkflowCanvas({
     return categoryMatches && searchMatches
   })
 
+  useEffect(() => {
+    const viewport = viewportRef.current
+    if (!viewport) return
+    const wheel = (event: WheelEvent) => {
+      if ((event.target as HTMLElement).closest(".workflow-block-picker")) return
+      event.preventDefault()
+      const factor = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? viewport.clientHeight : 1
+      if (event.ctrlKey || event.metaKey) {
+        const nextZoom = Math.min(1.5, Math.max(.2, zoom * Math.exp(-event.deltaY * factor * .002)))
+        const bounds = viewport.getBoundingClientRect()
+        const x = event.clientX - bounds.left
+        const y = event.clientY - bounds.top
+        setPan((current) => ({ x: x - (x - current.x) * nextZoom / zoom, y: y - (y - current.y) * nextZoom / zoom }))
+        onZoom(nextZoom - zoom)
+      } else {
+        setPan((current) => ({
+          x: current.x - (event.shiftKey && !event.deltaX ? event.deltaY : event.deltaX) * factor,
+          y: current.y - (event.shiftKey && !event.deltaX ? 0 : event.deltaY) * factor,
+        }))
+      }
+    }
+    viewport.addEventListener("wheel", wheel, { passive: false })
+    return () => viewport.removeEventListener("wheel", wheel)
+  }, [zoom, onZoom])
+
+  function fitCanvas() {
+    const viewport = viewportRef.current
+    if (!viewport || !nodes.length) return
+    const left = Math.min(...nodes.map((node) => positionOf(node.id).x))
+    const top = Math.min(...nodes.map((node) => positionOf(node.id).y))
+    const right = Math.max(...nodes.map((node) => positionOf(node.id).x + nodeWidth))
+    const bottom = Math.max(...nodes.map((node) => positionOf(node.id).y + nodeHeight(node)))
+    const nextZoom = Math.min(1.5, Math.max(.2, Math.min((viewport.clientWidth - 80) / (right - left), (viewport.clientHeight - 80) / (bottom - top))))
+    onReset(nextZoom)
+    setPan({ x: (viewport.clientWidth - (left + right) * nextZoom) / 2, y: (viewport.clientHeight - (top + bottom) * nextZoom) / 2 })
+  }
+
   function chooseTemplate(template: (typeof blockTemplates)[number]) {
     onAddNode(template.type, template.kind)
     setPickerOpen(false)
@@ -344,8 +387,9 @@ function WorkflowCanvas({
     const bounds = event.currentTarget.getBoundingClientRect()
     const viewport = viewportRef.current?.getBoundingClientRect()
     if (!viewport) return
-    const x = ((event.clientX - bounds.left) / bounds.width) * stageWidth
-    const y = ((event.clientY - bounds.top) / bounds.height) * stageHeight
+    const scale = Math.min(bounds.width / stageWidth, bounds.height / stageHeight)
+    const x = (event.clientX - bounds.left - (bounds.width - stageWidth * scale) / 2) / scale
+    const y = (event.clientY - bounds.top - (bounds.height - stageHeight * scale) / 2) / scale
     setPan({
       x: viewport.width / 2 - x * zoom,
       y: viewport.height / 2 - y * zoom,
@@ -672,9 +716,9 @@ function WorkflowCanvas({
         <button type="button" aria-label="Diminuir zoom" onClick={() => onZoom(-.1)}>−</button>
         <span>{Math.round(zoom * 100)}%</span>
         <button type="button" aria-label="Aumentar zoom" onClick={() => onZoom(.1)}>+</button>
-        <button type="button" aria-label="Centralizar fluxo" title="Centralizar fluxo" onClick={onReset}><Crosshair size={15} /></button>
+        <button type="button" aria-label="Centralizar fluxo" title="Ajustar fluxo à tela" onClick={fitCanvas}><Crosshair size={15} /></button>
       </div>
-      <div className="workflow-canvas-hint">Arraste blocos para organizar · arraste o fundo para navegar · conecte uma saída a uma entrada</div>
+      <div className="workflow-canvas-hint">Role para navegar · Shift + rolagem na horizontal · Ctrl + rolagem para zoom · arraste o fundo para mover</div>
     </div>
   )
 }
@@ -696,8 +740,8 @@ export default function Workflows({ canEdit, organizationId }: { canEdit: boolea
   const [testPriority, setTestPriority] = useState(false)
   const [testHumanRequested, setTestHumanRequested] = useState(false)
   const [testHasFollowUp, setTestHasFollowUp] = useState(false)
-  const [testFirstMessage, setTestFirstMessage] = useState(false)
-  const [testMenuChoice, setTestMenuChoice] = useState("")
+  const [testError, setTestError] = useState("")
+  const testChatRef = useRef<HTMLDivElement>(null)
   const [logs, setLogs] = useState<Array<Record<string, unknown>> | null>(null)
   const [heatmap, setHeatmap] = useState<Array<{ nodeId: string; status: string; count: number }> | null>(null)
   const [apiInfo, setApiInfo] = useState<{ endpoint: string; note: string } | null>(null)
@@ -708,7 +752,6 @@ export default function Workflows({ canEdit, organizationId }: { canEdit: boolea
   const [newDescription, setNewDescription] = useState("Roteia conversas VIP para a equipe e direciona as demais à IA.")
   const [newTemplate, setNewTemplate] = useState<"default" | "goo">("default")
   const [zoom, setZoom] = useState(1)
-  const [canvasResetVersion, setCanvasResetVersion] = useState(0)
   const [connectionSource, setConnectionSource] = useState<{ nodeId: string; handle?: "true" | "false" } | null>(null)
   const [inspectorOpen, setInspectorOpen] = useState(false)
   const [moreActionsOpen, setMoreActionsOpen] = useState(false)
@@ -753,6 +796,7 @@ export default function Workflows({ canEdit, organizationId }: { canEdit: boolea
       setInspectorOpen(false)
       setTestConversation([])
       setSimulation(null)
+      setTestError("")
       setHistory([])
       setFuture([])
     } catch (e) {
@@ -994,14 +1038,14 @@ export default function Workflows({ canEdit, organizationId }: { canEdit: boolea
     } catch (e) { setError(errorMessage(e)) } finally { setBusy(false) }
   }
 
-  async function test() {
-    if (!detail) return
-    const testMessage = message.trim()
+  async function test(choice?: { id: string; title: string }) {
+    if (!detail || busy) return
+    const testMessage = choice?.title ?? message.trim()
     if (!testMessage) {
       setError("Digite uma mensagem para testar o fluxo.")
       return
     }
-    setBusy(true); setError(""); setNotice("")
+    setBusy(true); setTestError(""); setError(""); setNotice("")
     try {
       const response = await api<Simulation>(`/api/workflows/${detail.id}/test`, {
         method: "POST",
@@ -1011,8 +1055,11 @@ export default function Workflows({ canEdit, organizationId }: { canEdit: boolea
           priority: testPriority,
           humanRequested: testHumanRequested,
           hasFollowUp: testHasFollowUp,
-          firstMessage: testFirstMessage,
-          menuChoice: testMenuChoice || null,
+          firstMessage: !testConversation.some((line) => line.role === "user"),
+          menuChoice: choice?.id ?? null,
+          definition: detail.definition,
+          aiPreview: true,
+          history: testConversation.filter((line) => line.role === "user" || line.role === "assistant").map((line) => ({ role: line.role, text: line.text })).slice(-20),
         },
       })
       setSimulation(response)
@@ -1023,8 +1070,12 @@ export default function Workflows({ canEdit, organizationId }: { canEdit: boolea
       ]
       setTestConversation((previous) => [...previous, ...newLines].slice(-60))
       setMessage("")
-    } catch (e) { setError(errorMessage(e)) } finally { setBusy(false) }
+    } catch (e) { setTestError(errorMessage(e)) } finally { setBusy(false) }
   }
+
+  useEffect(() => {
+    testChatRef.current?.scrollTo({ top: testChatRef.current.scrollHeight, behavior: "smooth" })
+  }, [testConversation, simulation, testError])
 
   async function showLogs() {
     if (!detail) return
@@ -1210,7 +1261,7 @@ export default function Workflows({ canEdit, organizationId }: { canEdit: boolea
                 selectedNodeId={selectedNodeId}
                 canEdit={canEdit}
                 zoom={zoom}
-                resetVersion={canvasResetVersion}
+                resetVersion={0}
                 nodeUsage={nodeUsage}
                 connectionSource={connectionSource}
                 onSelect={(nodeId) => { setSelectedNodeId(nodeId); setInspectorOpen(true) }}
@@ -1220,8 +1271,8 @@ export default function Workflows({ canEdit, organizationId }: { canEdit: boolea
                 onAddNode={addNode}
                 onRemove={removeNode}
                 onDuplicate={duplicateNode}
-                onZoom={(amount) => setZoom((value) => Math.min(1.5, Math.max(.5, value + amount)))}
-                onReset={() => { setZoom(1); setCanvasResetVersion((value) => value + 1) }}
+                onZoom={(amount) => setZoom((value) => Math.min(1.5, Math.max(.2, value + amount)))}
+                onReset={setZoom}
               />
               <aside className="workflow-inspector">
                 <div className="workflow-inspector-heading">
@@ -1401,9 +1452,7 @@ export default function Workflows({ canEdit, organizationId }: { canEdit: boolea
                   <label className="workflow-test-check"><input type="checkbox" checked={testPriority} onChange={(event) => setTestPriority(event.target.checked)} /> Conversa prioritária (VIP)</label>
                   <label className="workflow-test-check"><input type="checkbox" checked={testHumanRequested} onChange={(event) => setTestHumanRequested(event.target.checked)} /> Cliente pediu atendimento humano</label>
                   <label className="workflow-test-check"><input type="checkbox" checked={testHasFollowUp} onChange={(event) => setTestHasFollowUp(event.target.checked)} /> Possui follow-up agendado</label>
-                  <label className="workflow-test-check"><input type="checkbox" checked={testFirstMessage} onChange={(event) => setTestFirstMessage(event.target.checked)} /> Primeira mensagem da conversa</label>
-                  <label>ID da opção de menu (opcional)<input className="mt-1 w-full" value={testMenuChoice} maxLength={60} onChange={(event) => setTestMenuChoice(event.target.value)} placeholder="Ex.: goo-modelos" /></label>
-                  <div className="workflow-test-disclaimer">As mensagens e ações são simuladas. Nenhum contato será notificado e nenhum dado comercial será alterado.</div>
+                  <div className="workflow-test-disclaimer">O primeiro envio inicia uma conversa de teste; use as opções do menu para testar os caminhos. A IA consulta a configuração e a base da empresa e pode gerar custo de API. Nenhum contato será notificado e nenhum dado comercial será alterado.</div>
                   {simulation && (
                     <div className="workflow-test-trace">
                       <b>{simulation.matched ? "Gatilho acionado" : "Gatilho não acionado"}</b>
@@ -1413,11 +1462,12 @@ export default function Workflows({ canEdit, organizationId }: { canEdit: boolea
                 </div>
               ) : (
                 <>
-                  <div className="workflow-test-chat" role="log" aria-live="polite">
+                  <div className="workflow-test-chat" role="log" aria-live="polite" ref={testChatRef}>
                     <div className="workflow-test-welcome"><span><Bot size={20} /></span><b>Teste: {detail.name}</b><small>Envie uma mensagem para acompanhar o caminho percorrido no fluxo.</small></div>
                     {testConversation.length === 0 && <div className="workflow-test-line assistant">Olá! Esta é uma simulação segura do seu fluxo. Escreva uma mensagem para começar.</div>}
-                    {testConversation.map((line) => <div key={line.id} className={`workflow-test-line ${line.role}`}>{line.text}</div>)}
+                    {testConversation.map((line, index) => <div key={line.id} className={`workflow-test-line ${line.role}`}>{line.text}{line.options && <div className="workflow-test-options">{line.options.map((option) => <button key={option.id} type="button" disabled={busy || testConversation.slice(index + 1).some((item) => item.role === "user")} onClick={() => void test(option)}>{option.title}</button>)}</div>}</div>)}
                     {simulation && <div className={`workflow-test-result ${simulation.matched ? "matched" : ""}`} role="status">{simulation.matched ? "Fluxo executado" : "Gatilho não acionado"} · {simulation.steps.length} etapas avaliadas</div>}
+                    {testError && <p className="auth-error" role="alert">{testError}</p>}
                   </div>
                   <form className="workflow-test-composer" onSubmit={(event) => { event.preventDefault(); void test() }}>
                     <textarea
@@ -1440,7 +1490,7 @@ export default function Workflows({ canEdit, organizationId }: { canEdit: boolea
                       </button>
                     </div>
                   </form>
-                  <div className="workflow-test-powered">Simulação local do AV Flow · nenhum envio real</div>
+                  <div className="workflow-test-powered">Teste com IA (pode gerar custo) · nenhum envio ao WhatsApp · <button type="button" disabled={busy} onClick={() => { setTestConversation([]); setSimulation(null); setTestError(""); setMessage("") }}>Reiniciar conversa</button></div>
                 </>
               )}
             </div>

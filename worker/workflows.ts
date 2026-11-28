@@ -1,4 +1,5 @@
 import type { Env, Session } from "./index"
+import { previewWorkflowAI } from "./ai"
 import {
   DEFAULT_WORKFLOW,
   type WorkflowDefinition,
@@ -584,7 +585,7 @@ function simulate(
 ) {
   const context: RuntimeContext = {
     message: testMessage,
-    messageType: "text",
+    messageType: testContext.menuChoice ? "interactive" : "text",
     leadStatus,
     priority: testContext.priority,
     humanRequested: testContext.humanRequested,
@@ -612,7 +613,8 @@ function simulate(
       result = `ação simulada: ${node.kind}`
     }
     steps.push({ id: node.id, kind: node.kind, result })
-    if (node.kind === "stop") break
+    if (node.kind === "stop" || (node.kind === "assign_to_human" &&
+        (node.config.pauseAI === true || asText(node.config.assigneeId, 80)))) break
     node = nodes.get(nextEdge(node, definition.edges, matched)?.target ?? "")
   }
   return { matched: true, steps }
@@ -848,12 +850,12 @@ export async function workflowRoutes(
   if (action === "test" && request.method === "POST") {
     const body = await request.json<Record<string, unknown>>()
     const message = asText(body.message, 1000)
-    const definition = parse(workflow.draft_json)
+    if (!message) return json({ error: "Digite uma mensagem para testar o fluxo." }, 400)
+    const definition = body.definition === undefined
+      ? parse(workflow.draft_json)
+      : validateWorkflowDefinition(body.definition).definition
     if (!definition) return json({ error: "O rascunho do fluxo é inválido." }, 400)
-    return json({
-      mode: "simulation",
-      sideEffects: false,
-      ...simulate(
+    const simulation = simulate(
         definition,
         message,
         asText(body.leadStatus, 40) || "new",
@@ -864,8 +866,47 @@ export async function workflowRoutes(
           firstMessage: body.firstMessage === true,
           menuChoice: typeof body.menuChoice === "string" ? body.menuChoice : null,
         },
-      ),
+      )
+    let aiReply: string | undefined
+    let aiError: string | undefined
+    const aiIndex = simulation.steps.findIndex((step) => step.kind === "reply_with_ai")
+    const node = aiIndex >= 0 ? definition.nodes.find((item) => item.id === simulation.steps[aiIndex]?.id) : undefined
+    const previousSteps = simulation.steps.slice(0, aiIndex)
+    const priorHuman = previousSteps.some((step) => {
+      const previousNode = definition.nodes.find((item) => item.id === step.id)
+      return previousNode?.kind === "assign_to_human" &&
+        (previousNode.config.pauseAI === true || !!asText(previousNode.config.assigneeId, 80))
     })
+    const priorSending = previousSteps.some((step) => ["send_message", "send_list", "send_catalog"].includes(step.kind))
+    if (body.aiPreview === true && aiIndex >= 0 && !priorHuman && (!priorSending || node?.config.continueAfterSend === true)) {
+      if (!Array.isArray(body.history) || body.history.length > 20 ||
+          body.history.some((entry) => !entry || typeof entry !== "object" ||
+            (entry.role !== "user" && entry.role !== "assistant") ||
+            typeof entry.text !== "string" || entry.text.length > 4000))
+        return json({ error: "O histórico do teste é inválido." }, 400)
+      try {
+        const priorMessages = previousSteps.flatMap((step) => {
+          const previousNode = definition.nodes.find((item) => item.id === step.id)
+          if (!previousNode || !["send_message", "send_list"].includes(previousNode.kind)) return []
+          const text = asText(previousNode.config.text, previousNode.kind === "send_list" ? 1024 : 4096)
+            .replaceAll("{{contact.name}}", "Cliente de teste")
+            .replaceAll("{{lead.status}}", asText(body.leadStatus, 40) || "new")
+            .replaceAll("{{message.text}}", message)
+          return text ? [{ role: "assistant" as const, text }] : []
+        })
+        aiReply = await previewWorkflowAI(env, org, [
+          ...body.history.map((entry) => ({ role: entry.role as "user" | "assistant", text: entry.text as string })),
+          { role: "user", text: message },
+          ...priorMessages,
+        ])
+      } catch (error) {
+        console.error("workflow_ai_preview_failed", { organizationId: org, workflowId, error: error instanceof Error ? error.message : "unknown" })
+        aiError = "Não foi possível gerar a resposta da IA. Verifique a configuração e a chave da IA e tente novamente."
+      }
+    } else if (body.aiPreview === true && aiIndex >= 0) {
+      aiError = "A IA não responderia nesta etapa porque o fluxo já enviou uma mensagem ou encaminhou a conversa."
+    }
+    return json({ mode: "simulation", sideEffects: false, ...simulation, ...(aiReply ? { aiReply } : {}), ...(aiError ? { aiError } : {}) })
   }
 
   if (!action && request.method === "DELETE") {

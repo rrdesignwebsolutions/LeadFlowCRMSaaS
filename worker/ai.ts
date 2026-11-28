@@ -510,6 +510,109 @@ BASE DE CONHECIMENTO
 ${knowledge || "(vazia)"}`
 }
 
+export async function previewWorkflowAI(
+  env: Env,
+  organizationId: string,
+  history: Array<{ role: "user" | "assistant"; text: string }>,
+): Promise<string> {
+  if (!env.OPENAI_API_KEY) throw new Error("OPENAI_API_KEY não configurada")
+
+  const settings = await env.DB.prepare(
+    `SELECT s.assistant_name,s.instructions,s.response_style responseStyle,
+       s.business_description businessDescription,s.language,o.name organization
+     FROM ai_settings s JOIN organizations o ON o.id=s.organization_id
+     WHERE s.organization_id=?`,
+  )
+    .bind(organizationId)
+    .first<{
+      assistant_name: string
+      instructions: string
+      responseStyle: string
+      businessDescription: string
+      language: string
+      organization: string
+    }>()
+  if (!settings) throw new Error("Perfil de IA não encontrado para a organização.")
+
+  if (!Array.isArray(history) || !history.length)
+    throw new Error("Histórico de teste vazio.")
+  const input = history.slice(-20).map((message) => {
+    if (
+      !message ||
+      (message.role !== "user" && message.role !== "assistant") ||
+      typeof message.text !== "string"
+    )
+      throw new Error("Mensagem inválida no histórico de teste.")
+    return {
+      role: message.role,
+      content: [{ type: "input_text", text: message.text.slice(0, 4000) }],
+    }
+  })
+
+  const knowledge = (
+    await env.DB.prepare(
+      "SELECT name,content FROM ai_knowledge WHERE organization_id=? ORDER BY created_at",
+    )
+      .bind(organizationId)
+      .all<{ name: string; content: string }>()
+  ).results
+    .map((item) => `### ${item.name}\n${item.content}`)
+    .join("\n\n")
+    .slice(0, MAX_KNOWLEDGE_CHARS)
+  const useCatalog = await catalogEnabled(env, organizationId)
+  const readOnlyTools = new Set([
+    "listarModelosCatalogo",
+    "consultarProduto",
+    "obterFotosProduto",
+    "compararProdutos",
+  ])
+  const simulatedTools = new Set(["enviarFotoProduto", "enviarCatalogoCompleto"])
+  const toolState: CatalogToolState = {
+    sentImages: new Set(),
+    attemptedImages: new Set(),
+    imageFailures: new Map(),
+  }
+  let simulatedDelivery = false
+  const reply = (await llm(env, {
+    instructions: `${systemPrompt(settings, settings.organization, knowledge, null, null, useCatalog)}
+
+MODO DE TESTE (prioridade sobre instruções de envio e encaminhamento)
+- Esta é uma simulação isolada. Nenhuma mensagem, catálogo ou foto será enviada, registrada ou enfileirada, e nenhum vendedor será acionado.
+- Ferramentas de envio apenas simulam a ação. Nunca afirme que algo foi enviado, entregue ou que a equipe foi avisada; explique que seria uma simulação.
+- Não afirme que dados do lead foram atualizados.
+- Responda à mensagem mais recente do cliente, mesmo que o fluxo já tenha apresentado uma saudação ou menu depois dela; não repita essa apresentação.`,
+    input,
+    ...(useCatalog && {
+      tools: catalogTools.map((tool) =>
+        simulatedTools.has(tool.name)
+          ? {
+              ...tool,
+              description: `Simula ${tool.name} no teste; não envia nem registra nada.`,
+            }
+          : tool,
+      ),
+      runTool: async (name: string, args: Record<string, unknown>) => {
+        if (simulatedTools.has(name)) {
+          simulatedDelivery = true
+          return {
+            simulado: true,
+            enviadas: 0,
+            instrucao: "Simulação apenas: nada foi enviado, registrado ou enfileirado.",
+          }
+        }
+        if (!readOnlyTools.has(name)) return { erro: "Ferramenta indisponível no teste." }
+        return runCatalogTool(env, organizationId, "", name, args, toolState)
+      },
+    }),
+  })).trim()
+  if (!reply) throw new Error("A IA não retornou uma resposta para o teste.")
+
+  const note = "\n\nSimulação: nenhum catálogo ou foto foi enviado, registrado ou enfileirado."
+  return simulatedDelivery
+    ? `${reply.slice(0, 4000 - note.length)}${note}`
+    : reply.slice(0, 4000)
+}
+
 export async function autoReply(
   env: Env,
   organizationId: string,
