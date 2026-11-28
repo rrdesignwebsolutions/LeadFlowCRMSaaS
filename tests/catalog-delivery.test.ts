@@ -12,6 +12,7 @@ import {
   queueCatalogDelivery,
   processPendingCatalogDeliveries,
   recoverUnqueuedCatalogDeliveries,
+  runCatalogTool,
   sendCatalog,
 } from "../worker/catalog"
 
@@ -203,6 +204,30 @@ afterEach(() => {
 })
 
 describe("envio integral do catálogo aprovado", () => {
+  it("lista somente modelos aprovados e autorizados da empresa, independentemente do estoque", async () => {
+    const { db, env } = setup()
+    addProduct(db, "SEM-ESTOQUE", "org", { availability: "out_of_stock" })
+    addProduct(db, "NAO-CONFIRMADO", "org", { availability: "unknown" })
+    addProduct(db, "RASCUNHO", "org", { status: "draft" })
+    addProduct(db, "REJEITADO", "org", { status: "rejected" })
+    addProduct(db, "NAO-AUTORIZADO", "org", { authorized: 0 })
+    addProduct(db, "OUTRA-EMPRESA", "org-other")
+
+    const result = await runCatalogTool(env, "org", "conv", "listarModelosCatalogo", {}, {
+      sentImages: new Set(),
+      attemptedImages: new Set(),
+      imageFailures: new Map(),
+    })
+    expect(result).toEqual({
+      modelos: expect.arrayContaining([
+        expect.objectContaining({ modelo: "SEM-ESTOQUE", estoque: expect.stringContaining("sem estoque") }),
+        expect.objectContaining({ modelo: "NAO-CONFIRMADO", estoque: expect.stringContaining("não confirmado") }),
+      ]),
+    })
+    expect((result as { modelos: unknown[] }).modelos).toHaveLength(2)
+    db.close()
+  })
+
   it("envia os 20 aprovados sem exigir estoque ou fotografia e inclui preço, especificações e foto disponível", async () => {
     const { db, env, files } = setup()
 

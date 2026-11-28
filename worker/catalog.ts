@@ -723,10 +723,10 @@ export const catalogTools = [
   {
     type: "function",
 
-    name: "listarModelosDisponiveis",
+    name: "listarModelosCatalogo",
 
     description:
-      "Lista somente modelos autorizados com estoque confirmado nos últimos sete dias. Use antes de oferecer produtos como disponíveis.",
+      "Lista todos os modelos aprovados e autorizados, independentemente do estoque. Use para apresentar as opções do catálogo; consulte o campo estoque antes de afirmar disponibilidade.",
 
     parameters: {
       type: "object",
@@ -825,7 +825,7 @@ export const catalogTools = [
     name: "enviarCatalogoCompleto",
 
     description:
-      "Envia todos os modelos aprovados e autorizados, independentemente do estoque e da quantidade cadastrada. Envia as fotos disponíveis e, se um modelo não tiver foto, envia sua ficha em texto. Use quando o cliente pedir o catálogo. Só diga que enviou se enviadas > 0 e informe apenas os modelos listados em modelosEnviados.",
+      "Envia todos os modelos aprovados e autorizados, independentemente do estoque e da quantidade cadastrada. Envia as fotos disponíveis e, se um modelo não tiver foto, envia sua ficha em texto. Use quando o cliente pedir o catálogo ou todas as opções de produtos ou estoque. Só diga que enviou se enviadas > 0 e informe apenas os modelos listados em modelosEnviados.",
 
     parameters: {
       type: "object",
@@ -2915,7 +2915,7 @@ export async function runCatalogTool(
 ): Promise<unknown> {
   const search = typeof args.busca === "string" ? args.busca : ""
 
-  if (name === "listarModelosDisponiveis") {
+  if (name === "listarModelosCatalogo") {
     const rows = await loadProducts(
       env,
 
@@ -2924,20 +2924,20 @@ export async function runCatalogTool(
       "AND status='approved' AND authorized_for_sale=1",
     )
 
-    const available = rows.filter(stockConfirmed)
-
     return {
-      modelosDisponiveis: available.map((p) => ({
+      modelos: rows.map((p) => ({
         nome: p.name,
 
         modelo: p.model,
 
         versao: p.version,
 
-        estoque: "confirmado",
+        estoque: stockConfirmed(p)
+          ? "disponível: estoque confirmado recentemente"
+          : p.availability === "out_of_stock"
+            ? "último registro: sem estoque; confirme a situação atual com a equipe"
+            : "não confirmado: confirme com a equipe",
       })),
-
-      quantidadeComEstoqueNaoConfirmado: rows.length - available.length,
     }
   }
 

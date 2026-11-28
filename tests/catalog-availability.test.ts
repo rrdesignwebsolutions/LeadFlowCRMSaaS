@@ -112,7 +112,7 @@ const toolState = () => ({
 })
 
 describe("disponibilidade no catálogo da IA", () => {
-  it("lista somente produtos com estoque confirmado nos últimos sete dias", async () => {
+  it("lista todos os produtos autorizados sem confundir estoque antigo ou ausente com disponibilidade", async () => {
     const recent = new Date(Date.now() - 60 * 60 * 1000)
       .toISOString()
       .replace("T", " ")
@@ -133,6 +133,8 @@ describe("disponibilidade no catálogo da IA", () => {
       product("PIX", "in_stock", stale),
 
       product("NEXT", "unknown", null),
+
+      product("SOLD", "out_of_stock", recent),
     ])
 
     await expect(
@@ -140,20 +142,20 @@ describe("disponibilidade no catálogo da IA", () => {
         env,
         "org",
         "conv",
-        "listarModelosDisponiveis",
+        "listarModelosCatalogo",
         {},
         toolState(),
       ),
     )
 
       .resolves.toMatchObject({
-        modelosDisponiveis: [
-          { modelo: "TERA", estoque: "confirmado" },
-
-          { modelo: "GT1000", estoque: "confirmado" },
+        modelos: [
+          { modelo: "TERA", estoque: "disponível: estoque confirmado recentemente" },
+          { modelo: "GT1000", estoque: "disponível: estoque confirmado recentemente" },
+          { modelo: "PIX", estoque: "não confirmado: confirme com a equipe" },
+          { modelo: "NEXT", estoque: "não confirmado: confirme com a equipe" },
+          { modelo: "SOLD", estoque: "último registro: sem estoque; confirme a situação atual com a equipe" },
         ],
-
-        quantidadeComEstoqueNaoConfirmado: 2,
       })
   })
 

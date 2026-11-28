@@ -425,8 +425,9 @@ const QUALIFICATION_RULES = `QUALIFICAÇÃO
 `
 
 const CATALOG_RULES = `CATÁLOGO (ferramentas)
-- Para informações de produtos, modelos, fotos e disponibilidade, use as ferramentas do catálogo; elas são a fonte confiável. Ofereça espontaneamente apenas modelos retornados por listarModelosDisponiveis.
-- Só afirme que há estoque se a ferramenta indicar "disponível". Caso contrário, diga que vai confirmar com a equipe.
+- Para informações de produtos, modelos, fotos e disponibilidade, use as ferramentas do catálogo; elas são a fonte confiável. Apresente os modelos aprovados e autorizados retornados por listarModelosCatalogo, mesmo quando o estoque não estiver confirmado.
+- Quando o cliente pedir o catálogo completo ou todas as opções de produtos ou estoque, use enviarCatalogoCompleto, sem excluir modelos por situação ou idade do estoque.
+- Só afirme que há estoque se a ferramenta indicar "disponível". Caso contrário, explique que a disponibilidade precisa ser confirmada com a equipe; se o último registro for "sem estoque", não o apresente como disponível.
 - ENVIADO significa que todos os lotes foram aceitos pela API da Meta, não que foram entregues ou lidos. Só confirme entrega/leitura quando o status de entrega da Meta indicar isso. ENVIANDO significa que ainda há lotes pendentes; nunca diga que o catálogo completo foi aceito nesse estado.
 - Só diga que enviou uma foto individual se enviarFotoProduto retornar enviadas maior que 0. Se falhar, não diga que enviou; avise que vai pedir para a equipe enviar.
 - Se o cliente pedir um modelo não autorizado ou fora do catálogo, diga que precisa consultar a equipe comercial e marque handoff=true.

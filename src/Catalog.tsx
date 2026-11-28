@@ -253,7 +253,7 @@ export default function Catalog() {
               <button className="button secondary" onClick={() => confirm(`Excluir ${p.name}?`) && void run(() => api(`/api/catalog/products/${p.id}`, { method: "DELETE" }))}><Trash2 size={14} /> Excluir</button>
             </div>
           )}
-          {p.availabilityAt && <p className="muted">Estoque atualizado em {new Date(p.availabilityAt.replace(" ", "T") + "Z").toLocaleString("pt-BR")}. A IA só confirma estoque atualizado nos últimos 7 dias.</p>}
+          {p.availabilityAt && <p className="muted">Estoque atualizado em {new Date(p.availabilityAt.replace(" ", "T") + "Z").toLocaleString("pt-BR")}. A IA inclui este produto no catálogo mesmo sem estoque confirmado; só confirma disponibilidade quando o estoque foi atualizado nos últimos 7 dias.</p>}
         </section>
       ))}
     </>
