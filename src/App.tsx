@@ -47,6 +47,7 @@ import { GmailWorkspace, Onboarding, WebchatWorkspace } from "./Channels"
 import { applyBranding, BrandingSettings, type Branding } from "./Branding"
 
 import { ReportsView, TeamView } from "./TeamReports"
+import { readWorkspaceView, saveWorkspaceView, type View } from "./workspaceView"
 
 import {
   api,
@@ -59,8 +60,6 @@ import {
   type Me,
   type Metrics,
 } from "./api"
-
-type View = "overview" | "inbox" | "webchat" | "email" | "onboarding" | "leads" | "catalog" | "quick-replies" | "campaigns" | "reports" | "agent" | "workflows" | "team" | "plans" | "settings" | "support"
 
 const work: Array<{ id: View; label: string; icon: typeof Inbox }> = [
   { id: "overview", label: "Visão geral", icon: LayoutDashboard },
@@ -391,7 +390,7 @@ function Shell({
   reload: () => void
   onLogout: () => void
 }) {
-  const [view, setView] = useState<View>("overview")
+  const [view, setView] = useState<View>(() => readWorkspaceView(me.organizationId))
 
   const [sidebar, setSidebar] = useState(false)
 
@@ -404,6 +403,7 @@ function Shell({
 
   const go = (next: View) => {
     setView(next)
+    saveWorkspaceView(me.organizationId, next)
     setSidebar(false)
   }
 
@@ -800,7 +800,7 @@ function Shell({
               connected={wa.connected}
               isAdmin={me.role === "admin"}
               onRead={() => void refreshWa()}
-              onExit={() => setView("overview")}
+              onExit={() => go("overview")}
             />
           )}
 
