@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
 import type { Env } from "../worker/index"
-import { previewWorkflowAI } from "../worker/ai"
+import { AIServiceError, previewWorkflowAI } from "../worker/ai"
 import { catalogEnabled, runCatalogTool, sendCatalog, processPendingCatalogDeliveries } from "../worker/catalog"
 import { sendText, sendFile } from "../worker/whatsapp"
 
@@ -83,6 +83,29 @@ afterEach(() => {
 })
 
 describe("previewWorkflowAI", () => {
+  it.each([
+    [401, "invalid_api_key", "authentication"],
+    [429, "insufficient_quota", "quota"],
+    [429, "rate_limit_exceeded", "rate_limit"],
+    [404, "model_not_found", "model_unavailable"],
+    [500, "server_error", "provider"],
+  ])("classifica erro HTTP %i com código %s", async (status, providerCode, expected) => {
+    const { env, fetchMock } = setup()
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ error: { code: providerCode } }), { status }))
+    const error = await previewWorkflowAI(env, "org-a", [{ role: "user", text: "Oi" }]).catch((e: unknown) => e)
+    expect(error).toBeInstanceOf(AIServiceError)
+    expect(error).toMatchObject({ code: expected })
+  })
+
+  it("preserva apenas diagnóstico seguro de HTTP, código e parâmetro", async () => {
+    const { env, fetchMock } = setup()
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({
+      error: { code: "unsupported_parameter", param: "tools[0].name", message: "detalhe sensível" },
+    }), { status: 400 }))
+    const error = await previewWorkflowAI(env, "org-a", [{ role: "user", text: "Oi" }]).catch((e: unknown) => e)
+    expect(error).toMatchObject({ code: "provider", status: 400, providerCode: "unsupported_parameter", parameter: "tools[0].name" })
+    expect(String(error)).not.toContain("detalhe sensível")
+  })
   it("usa perfil desativado, base isolada, modelo padrão e catálogo somente leitura", async () => {
     const { env, reads, run, batch, fetchMock } = setup()
     fetchMock

@@ -73,8 +73,21 @@ type LlmBody = {
 
 const MAX_TOOL_ROUNDS = 4
 
+export class AIServiceError extends Error {
+  constructor(
+    public readonly code: "missing_key" | "missing_profile" | "authentication" | "quota" | "rate_limit" | "model_unavailable" | "provider" | "empty_response",
+    message: string,
+    public readonly status?: number,
+    public readonly providerCode?: string,
+    public readonly parameter?: string,
+  ) {
+    super(message)
+    this.name = "AIServiceError"
+  }
+}
+
 async function llmOnce(env: Env, body: LlmBody) {
-  if (!env.OPENAI_API_KEY) throw new Error("OPENAI_API_KEY não configurada")
+  if (!env.OPENAI_API_KEY) throw new AIServiceError("missing_key", "OPENAI_API_KEY não configurada")
 
   const response = await fetch(OPENAI_URL, {
     method: "POST",
@@ -105,7 +118,27 @@ async function llmOnce(env: Env, body: LlmBody) {
     }),
   })
 
-  if (!response.ok) throw new Error(`OpenAI respondeu ${response.status}`)
+  if (!response.ok) {
+    let providerCode = ""
+    let parameter = ""
+    try {
+      const payload: unknown = await response.json()
+      if (payload && typeof payload === "object" && "error" in payload && payload.error && typeof payload.error === "object") {
+        if ("code" in payload.error && typeof payload.error.code === "string" && /^[a-z0-9_]{1,60}$/i.test(payload.error.code))
+          providerCode = payload.error.code
+        if ("param" in payload.error && typeof payload.error.param === "string" && /^[a-z0-9_.[\]-]{1,80}$/i.test(payload.error.param))
+          parameter = payload.error.param
+      }
+    } catch (error) {
+      console.warn("openai_error_response_unreadable", { status: response.status, error: error instanceof Error ? error.message : "unknown" })
+    }
+    const code = response.status === 401 ? "authentication"
+      : providerCode === "insufficient_quota" || providerCode === "billing_hard_limit_reached" ? "quota"
+      : response.status === 429 ? "rate_limit"
+      : providerCode === "model_not_found" ? "model_unavailable"
+      : "provider"
+    throw new AIServiceError(code, `OpenAI respondeu ${response.status}${providerCode ? ` (${providerCode})` : ""}`, response.status, providerCode || undefined, parameter || undefined)
+  }
 
   return (await response.json()) as { output?: LlmItem[] }
 }
@@ -515,7 +548,7 @@ export async function previewWorkflowAI(
   organizationId: string,
   history: Array<{ role: "user" | "assistant"; text: string }>,
 ): Promise<string> {
-  if (!env.OPENAI_API_KEY) throw new Error("OPENAI_API_KEY não configurada")
+  if (!env.OPENAI_API_KEY) throw new AIServiceError("missing_key", "OPENAI_API_KEY não configurada")
 
   const settings = await env.DB.prepare(
     `SELECT s.assistant_name,s.instructions,s.response_style responseStyle,
@@ -532,7 +565,7 @@ export async function previewWorkflowAI(
       language: string
       organization: string
     }>()
-  if (!settings) throw new Error("Perfil de IA não encontrado para a organização.")
+  if (!settings) throw new AIServiceError("missing_profile", "Perfil de IA não encontrado para a organização.")
 
   if (!Array.isArray(history) || !history.length)
     throw new Error("Histórico de teste vazio.")
@@ -605,7 +638,7 @@ MODO DE TESTE (prioridade sobre instruções de envio e encaminhamento)
       },
     }),
   })).trim()
-  if (!reply) throw new Error("A IA não retornou uma resposta para o teste.")
+  if (!reply) throw new AIServiceError("empty_response", "A IA não retornou uma resposta para o teste.")
 
   const note = "\n\nSimulação: nenhum catálogo ou foto foi enviado, registrado ou enfileirado."
   return simulatedDelivery

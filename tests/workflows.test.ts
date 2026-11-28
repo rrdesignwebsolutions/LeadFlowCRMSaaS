@@ -154,7 +154,7 @@ describe("API de fluxos", () => {
       .run(JSON.stringify(GOO_THEO_WORKFLOW))
     const response = await call("/goo/test", "POST", { message: "Olá", firstMessage: true, aiPreview: true, history: [] })
     expect(response?.status).toBe(200)
-    expect(await response?.json()).toMatchObject({ matched: true, aiError: expect.stringContaining("Não foi possível gerar") })
+    expect(await response?.json()).toMatchObject({ matched: true, aiError: expect.stringContaining("chave da OpenAI") })
     expect(db.prepare("SELECT COUNT(*) AS count FROM messages").get()).toMatchObject({ count: 1 })
     db.close()
   })

@@ -1,5 +1,5 @@
 import type { Env, Session } from "./index"
-import { previewWorkflowAI } from "./ai"
+import { AIServiceError, previewWorkflowAI } from "./ai"
 import {
   DEFAULT_WORKFLOW,
   type WorkflowDefinition,
@@ -901,7 +901,21 @@ export async function workflowRoutes(
         ])
       } catch (error) {
         console.error("workflow_ai_preview_failed", { organizationId: org, workflowId, error: error instanceof Error ? error.message : "unknown" })
-        aiError = "Não foi possível gerar a resposta da IA. Verifique a configuração e a chave da IA e tente novamente."
+        const messages: Record<AIServiceError["code"], string> = {
+          missing_key: "A chave da OpenAI não está configurada no servidor.",
+          missing_profile: "O perfil da IA não foi encontrado nesta empresa.",
+          authentication: "A OpenAI recusou a autenticação. Verifique a chave configurada no servidor.",
+          quota: "A OpenAI informou que a conta está sem créditos ou atingiu o limite de cobrança.",
+          rate_limit: "A OpenAI informou limite de requisições. Aguarde e tente novamente.",
+          model_unavailable: "O modelo configurado não está disponível para a conta da OpenAI.",
+          provider: "A OpenAI não conseguiu processar a solicitação. Verifique os registros do servidor.",
+          empty_response: "A IA não retornou uma resposta para este teste. Tente novamente.",
+        }
+        aiError = error instanceof AIServiceError
+          ? messages[error.code]
+          : "Não foi possível gerar a resposta da IA. Verifique os registros do servidor."
+        if (error instanceof AIServiceError && error.code === "provider" && error.status)
+          aiError += ` (HTTP ${error.status}${error.providerCode ? `, código ${error.providerCode}` : ""}${error.parameter ? `, parâmetro ${error.parameter}` : ""}).`
       }
     } else if (body.aiPreview === true && aiIndex >= 0) {
       aiError = "A IA não responderia nesta etapa porque o fluxo já enviou uma mensagem ou encaminhou a conversa."
