@@ -26,6 +26,11 @@ const STOCK_FRESH_DAYS = 7
 const clip = (value: unknown, max: number) =>
   typeof value === "string" && value.trim() ? value.trim().slice(0, max) : null
 
+type CardInterestType = "no_interest" | "machine_fee"
+
+const isCardInterestType = (value: unknown): value is CardInterestType | null | undefined =>
+  value == null || value === "no_interest" || value === "machine_fee"
+
 type Spec = {
   label: string
   value: string
@@ -57,6 +62,8 @@ type ProductRow = {
   cardInstallmentText: string | null
 
   cardTotalText: string | null
+
+  cardInterestType: CardInterestType | null
 
   status: string
 
@@ -109,7 +116,7 @@ type CatalogDeliveryBatch = {
   messageId: string | null
 }
 
-const PRODUCT_COLUMNS = `id,name,model,version,brand,category,description,specs,price_text priceText,sale_price_text salePriceText,card_installments cardInstallments,card_installment_text cardInstallmentText,card_total_text cardTotalText,status,authorized_for_sale authorized,availability,availability_updated_at availabilityAt,updated_at updatedAt`
+const PRODUCT_COLUMNS = `id,name,model,version,brand,category,description,specs,price_text priceText,sale_price_text salePriceText,card_installments cardInstallments,card_installment_text cardInstallmentText,card_total_text cardTotalText,card_interest_type cardInterestType,status,authorized_for_sale authorized,availability,availability_updated_at availabilityAt,updated_at updatedAt`
 
 function parseSpecs(raw: unknown): Spec[] {
   let value = raw
@@ -342,10 +349,13 @@ export async function catalogRoutes(
     if (!name || !model)
       return json({ error: "Informe o nome e o modelo do produto." }, 400)
 
+    if (!isCardInterestType(body.cardInterestType))
+      return json({ error: "Condição de parcelamento no cartão inválida." }, 400)
+
     const id = uid()
 
     await env.DB.prepare(
-      "INSERT INTO catalog_products(id,organization_id,name,model,version,brand,category,description,specs,price_text,sale_price_text,card_installments,card_installment_text,card_total_text,status,authorized_for_sale,created_by) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,'approved',1,?)",
+      "INSERT INTO catalog_products(id,organization_id,name,model,version,brand,category,description,specs,price_text,sale_price_text,card_installments,card_installment_text,card_total_text,card_interest_type,status,authorized_for_sale,created_by) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'approved',1,?)",
     )
 
       .bind(
@@ -376,6 +386,8 @@ export async function catalogRoutes(
         clip(body.cardInstallmentText, 80),
 
         clip(body.cardTotalText, 80),
+
+        body.cardInterestType ?? null,
 
         auth.userId,
       )
@@ -428,6 +440,13 @@ export async function catalogRoutes(
     const sets: string[] = []
 
     const values: unknown[] = []
+
+    if ("cardInterestType" in body) {
+      if (!isCardInterestType(body.cardInterestType))
+        return json({ error: "Condição de parcelamento no cartão inválida." }, 400)
+      sets.push("card_interest_type=?")
+      values.push(body.cardInterestType ?? null)
+    }
 
     const text = (
       key: string,
@@ -891,6 +910,13 @@ async function findProducts(env: Env, organizationId: string, query: string) {
 const FINANCING_NOTE =
   "Financiamento pela Sicredi em até 36 parcelas, sujeito à análise e aprovação do banco. É necessário nome limpo, sem restrições e bom score."
 
+const cardInterestLabel = (p: ProductRow) =>
+  p.cardInterestType === "no_interest"
+    ? "Sem juros"
+    : p.cardInterestType === "machine_fee"
+      ? "Com pequena taxa de juros da máquina"
+      : null
+
 const cardLine = (p: ProductRow) =>
   p.cardInstallments && p.cardInstallmentText
     ? `${p.cardInstallments}x de ${p.cardInstallmentText} no cartão`
@@ -922,6 +948,8 @@ const summarize = (p: ProductRow) => ({
   precoCartao: cardLine(p) || null,
 
   precoTotalCartao: p.cardTotalText,
+
+  condicaoParcelamentoCartao: cardInterestLabel(p),
 
   financiamento: FINANCING_NOTE,
 
@@ -969,6 +997,8 @@ function productCaption(p: ProductRow) {
     cardLine(p),
 
     p.cardTotalText ? `Total no cartão: ${p.cardTotalText}` : "",
+
+    p.cardInterestType ? `Condição no cartão: ${cardInterestLabel(p)}` : "",
 
     FINANCING_NOTE,
   ]
@@ -1027,6 +1057,8 @@ function catalogProductText(product: ProductRow) {
         : "",
 
     product.cardTotalText ? `Total no cartão: ${product.cardTotalText}` : "",
+
+    product.cardInterestType ? `Condição no cartão: ${cardInterestLabel(product)}` : "",
 
     product.description,
 

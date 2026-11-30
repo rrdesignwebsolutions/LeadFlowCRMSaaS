@@ -241,13 +241,49 @@ describe("envio integral do catálogo aprovado", () => {
     db.close()
   })
 
+  it("salva uma condição por produto, permite alterá-la e rejeita opções inválidas", async () => {
+    const { db, env } = setup()
+    db.exec("INSERT INTO users(id,email,name,password_hash,password_salt) VALUES('user','user@example.test','Usuário','hash','salt')")
+    const auth: Session = { userId: "user", organizationId: "org", role: "admin" }
+    const call = (path: string, method: string, body?: object) => {
+      const url = new URL(`https://example.test${path}`)
+      return catalogRoutes(new Request(url, {
+        method, headers: { "content-type": "application/json" },
+        body: body ? JSON.stringify(body) : undefined,
+      }), env, url, auth)
+    }
+
+    expect((await call("/api/catalog/products", "POST", { name: "Inválido", model: "X", cardInterestType: "both" }))?.status).toBe(400)
+    const created = await call("/api/catalog/products", "POST", {
+      name: "Scooter", model: "TESTE", cardInterestType: "no_interest",
+    })
+    expect(created?.status).toBe(201)
+    const { id } = await created!.json() as { id: string }
+    expect(await (await call("/api/catalog/products", "GET"))!.json()).toMatchObject({
+      products: [{ cardInterestType: "no_interest" }],
+    })
+    expect(await runCatalogTool(env, "org", "conv", "consultarProduto", { busca: "TESTE" }, {
+      sentImages: new Set(), attemptedImages: new Set(), imageFailures: new Map(),
+    })).toMatchObject({ condicaoParcelamentoCartao: "Sem juros" })
+
+    expect((await call(`/api/catalog/products/${id}`, "PUT", { cardInterestType: "machine_fee" }))?.status).toBe(200)
+    expect((await call(`/api/catalog/products/${id}`, "PUT", { cardInterestType: "both" }))?.status).toBe(400)
+    expect(db.prepare("SELECT card_interest_type FROM catalog_products WHERE id=?").get(id))
+      .toMatchObject({ card_interest_type: "machine_fee" })
+    expect((await call(`/api/catalog/products/${id}`, "PUT", { cardInterestType: null }))?.status).toBe(200)
+    expect(db.prepare("SELECT card_interest_type FROM catalog_products WHERE id=?").get(id))
+      .toMatchObject({ card_interest_type: null })
+    db.close()
+  })
+
   it("inclui parcelas e total cadastrados no catálogo manual e automático", async () => {
     const { db, env } = setup()
     addProduct(db, "CARTAO", "org")
-    db.exec("UPDATE catalog_products SET card_installments='12',card_installment_text='R$ 100,00',card_total_text='R$ 1.250,00' WHERE id='CARTAO'")
+    db.exec("UPDATE catalog_products SET card_installments='12',card_installment_text='R$ 100,00',card_total_text='R$ 1.250,00',card_interest_type='no_interest' WHERE id='CARTAO'")
     const { textMock } = mockAcceptedMessages()
 
     await sendCatalog(env, { userId: "user", organizationId: "org", role: "admin" }, "conv", ["CARTAO"])
+    db.exec("UPDATE catalog_products SET card_interest_type='machine_fee' WHERE id='CARTAO'")
     await queueCatalogDelivery(env, "org", "conv", "inbound-card")
     await processPendingCatalogDeliveries(env, "org", "conv", 1)
 
@@ -256,6 +292,8 @@ describe("envio integral do catálogo aprovado", () => {
       expect(call[3]).toContain("Cartão: 12x de R$ 100,00")
       expect(call[3]).toContain("Total no cartão: R$ 1.250,00")
     }
+    expect(textMock.mock.calls[0]![3]).toContain("Condição no cartão: Sem juros")
+    expect(textMock.mock.calls[1]![3]).toContain("Condição no cartão: Com pequena taxa de juros da máquina")
     db.close()
   })
 

@@ -32,6 +32,8 @@ A migração aditiva `0023_ai_conversation_state.sql` separa o estado da IA (`IA
 
 A migração `0032_catalog_card_total.sql` adiciona o valor total opcional no cartão aos produtos. Preencha o total manualmente; ele não é calculado a partir das parcelas e é informado no catálogo e à IA quando cadastrado.
 
+A migração `0033_catalog_card_interest.sql` acrescenta a condição opcional das parcelas no cartão. O cadastro permite marcar sem juros ou com pequena taxa da máquina; produtos existentes permanecem sem condição informada até serem editados. A condição escolhida aparece no catálogo e nas consultas da IA.
+
 ## Assinaturas recorrentes — InfinitePay
 
 1. No app InfinitePay, habilite as assinaturas/Planos e Recorrências e crie um plano mensal para cada faixa exibida em **Planos** (Essencial R$ 119, Pro R$ 149 e Scale R$ 249).

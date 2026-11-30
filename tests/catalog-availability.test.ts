@@ -43,6 +43,8 @@ function product(
 
     cardTotalText: null,
 
+    cardInterestType: null,
+
     status: "approved",
 
     authorized: 1,
