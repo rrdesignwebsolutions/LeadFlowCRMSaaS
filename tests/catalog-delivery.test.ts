@@ -303,6 +303,62 @@ describe("envio integral do catálogo aprovado", () => {
     db.close()
   })
 
+  it("envia automaticamente apenas a foto principal de cada produto", async () => {
+    const { db, env, files } = setup()
+    addProduct(db, "COM-FOTOS", "org")
+    addProduct(db, "SEM-FOTO", "org")
+    addImage(db, "COM-FOTOS", "principal")
+    db.prepare(
+      `INSERT INTO catalog_images(id,organization_id,product_id,r2_key,mime,size,position,is_primary)
+       VALUES('extra','org','COM-FOTOS','extra','image/png',1,0,0)`,
+    ).run()
+    files.set("principal", Uint8Array.of(1))
+    files.set("extra", Uint8Array.of(2))
+    const { textMock, fileMock } = mockAcceptedMessages()
+
+    await queueCatalogDelivery(env, "org", "conv", "inbound-fotos")
+    await processPendingCatalogDeliveries(env, "org", "conv", 1)
+
+    expect(textMock).toHaveBeenCalledTimes(2)
+    expect(fileMock).toHaveBeenCalledOnce()
+    expect(new Uint8Array(await fileMock.mock.calls[0]![3].arrayBuffer())).toEqual(Uint8Array.of(1))
+    expect(fileMock.mock.calls[0]![4]).toContain("Foto 1 de 1")
+    expect(db.prepare("SELECT status FROM catalog_delivery_jobs").get()).toMatchObject({ status: "completed" })
+    db.close()
+  })
+
+  it("mantém a foto escolhida ao retentar mesmo se a foto principal mudar", async () => {
+    const { db, env, files } = setup()
+    addProduct(db, "RETRY-FOTO", "org")
+    addImage(db, "RETRY-FOTO", "principal")
+    db.prepare(
+      `INSERT INTO catalog_images(id,organization_id,product_id,r2_key,mime,size,position,is_primary)
+       VALUES('extra','org','RETRY-FOTO','extra','image/png',1,0,0)`,
+    ).run()
+    files.set("principal", Uint8Array.of(1))
+    files.set("extra", Uint8Array.of(2))
+    const { fileMock } = mockAcceptedMessages()
+    fileMock.mockImplementationOnce(async (_env, _sender, _conversation, _file, _caption, _revision, key) => {
+      db.prepare(
+        `INSERT INTO messages(id,organization_id,conversation_id,direction,type,status,is_ai,ai_reply_key,error_code)
+         VALUES('failed-image','org','conv','outbound','image','failed',1,?,'131000')`,
+      ).run(key)
+      return new Response(JSON.stringify({ messageId: "failed-image", error: "Erro temporário" }), { status: 500 })
+    })
+
+    await queueCatalogDelivery(env, "org", "conv", "inbound-foto-retry")
+    await processPendingCatalogDeliveries(env, "org", "conv", 1)
+    db.exec("UPDATE catalog_images SET is_primary=CASE WHEN id='extra' THEN 1 ELSE 0 END")
+    db.exec("UPDATE catalog_delivery_jobs SET next_attempt_at=datetime('now','-1 seconds')")
+    await processPendingCatalogDeliveries(env, "org", "conv", 1)
+
+    expect(fileMock).toHaveBeenCalledTimes(2)
+    expect(new Uint8Array(await fileMock.mock.calls[1]![3].arrayBuffer())).toEqual(Uint8Array.of(1))
+    expect(fileMock.mock.calls[1]![6]).toContain(":image:image-RETRY-FOTO:attempt:2")
+    expect(db.prepare("SELECT status FROM catalog_delivery_jobs").get()).toMatchObject({ status: "completed" })
+    db.close()
+  })
+
   it("envia 30 modelos em sequência, inclusive produto fora da lista histórica", async () => {
     const { db, env } = setup()
 
@@ -492,6 +548,11 @@ describe("envio integral do catálogo aprovado", () => {
     files.set("manual-photo", Uint8Array.from([5, 6, 7]))
 
     addImage(db, "MANUAL", "manual-photo")
+    db.prepare(
+      `INSERT INTO catalog_images(id,organization_id,product_id,r2_key,mime,size,position,is_primary)
+       VALUES('manual-extra','org','MANUAL','manual-extra','image/png',1,1,0)`,
+    ).run()
+    files.set("manual-extra", Uint8Array.of(8))
 
     const { textMock, fileMock } = mockAcceptedMessages()
 
@@ -519,7 +580,7 @@ describe("envio integral do catálogo aprovado", () => {
 
     expect(String(textMock.mock.calls[0]?.[3])).toContain("Autonomia: 50 km")
 
-    expect(fileMock).toHaveBeenCalledOnce()
+    expect(fileMock).toHaveBeenCalledTimes(2)
 
     expect(fileMock.mock.calls[0]?.[3]).toMatchObject({ type: "image/png" })
 

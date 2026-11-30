@@ -2385,13 +2385,36 @@ async function processCatalogDeliveryJob(env: Env, jobId: string) {
         return
       }
 
-        const images = await loadProductImages(
+        const availableImages = await loadProductImages(
           env,
 
           job.organizationId,
 
           product.id,
         )
+
+        const imagePrefix = `ai:${job.inboundExternalId}:catalog:${job.id}:batch:${batch.batchIndex}:product:${product.id}:image:`
+        const previousImage = await env.DB.prepare(
+          `SELECT ai_reply_key aiReplyKey FROM messages
+           WHERE organization_id=? AND is_ai=1 AND substr(ai_reply_key,1,?)=?
+           ORDER BY rowid LIMIT 1`,
+        )
+          .bind(job.organizationId, imagePrefix.length, imagePrefix)
+          .first<{ aiReplyKey: string }>()
+        const previousImageId = previousImage?.aiReplyKey
+          .slice(imagePrefix.length)
+          .split(":attempt:")[0]
+        const image = previousImage
+          ? availableImages.find((item) => item.id === previousImageId)
+          : availableImages[0]
+        if (previousImage && !image) {
+          await updateCatalogDeliveryFailure(
+            env, job, batch, "needs_review",
+            `A foto anteriormente selecionada para o produto ${product.id} não está mais disponível.`,
+          )
+          return
+        }
+        const images = image ? [image] : []
 
         if (images.length && !env.CATALOG) {
       await updateCatalogDeliveryFailure(
