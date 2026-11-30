@@ -43,6 +43,26 @@ function setup() {
 }
 
 describe("consentimento de processamento de mídia", () => {
+  it("ativa fotos de recomendações por empresa e preserva a opção em clientes antigos", async () => {
+    const { db, call } = setup()
+    expect(await (await call("GET"))?.json()).toMatchObject({
+      settings: { recommendedProductPhotoEnabled: false },
+    })
+    await call("PUT", { assistantName: "Theo", recommendedProductPhotoEnabled: true })
+    expect(await (await call("GET"))?.json()).toMatchObject({
+      settings: { recommendedProductPhotoEnabled: true },
+    })
+    await call("PUT", { assistantName: "Theo" })
+    expect(await (await call("GET"))?.json()).toMatchObject({
+      settings: { recommendedProductPhotoEnabled: true },
+    })
+    await call("PUT", { assistantName: "Theo", recommendedProductPhotoEnabled: false })
+    expect(await (await call("GET"))?.json()).toMatchObject({
+      settings: { recommendedProductPhotoEnabled: false },
+    })
+    db.close()
+  })
+
   it("começa desligado e só ativa por opção explícita da empresa", async () => {
     const { db, call } = setup()
 

@@ -5,6 +5,7 @@ import { sendNotificationEmail } from "../worker/verification"
 import {
   catalogEnabled,
   processPendingCatalogDeliveries,
+  runCatalogTool,
   sendCatalog,
 } from "../worker/catalog"
 import { sendFile, sendText } from "../worker/whatsapp"
@@ -35,6 +36,7 @@ vi.mock("../worker/verification", () => ({
 
 type TestDecision = {
   reply: string
+  recommendedModel?: string | null
   handoff: boolean
   offerSalesperson: boolean
   lead: {
@@ -67,6 +69,7 @@ function setup(
     organization?: string
     assistantName?: string
     requestedAt?: string | null
+    recommendedProductPhotoEnabled?: boolean
   } = {},
 ) {
   const statements: string[] = []
@@ -75,7 +78,7 @@ function setup(
       return {
         bind() { return this },
         async first() {
-          if (sql.includes("FROM ai_settings")) return { enabled: 1, assistant_name: options.assistantName ?? "Ana", instructions: "" }
+          if (sql.includes("FROM ai_settings")) return { enabled: 1, assistant_name: options.assistantName ?? "Ana", instructions: "", recommendedProductPhotoEnabled: options.recommendedProductPhotoEnabled ? 1 : 0 }
           if (sql.includes("SELECT l.id leadId")) return {
             leadId: "lead", status: "in_service", handoffAt: null, organization: options.organization ?? "Loja",
             contactName: null, attendantName: null, humanActive: null, aiState: options.aiState ?? "IA_ATIVA",
@@ -153,6 +156,45 @@ afterEach(() => {
 })
 
 describe("oferta de vendedor pela IA", () => {
+  it("envia a foto principal do modelo recomendado para a preferência do cliente", async () => {
+    vi.mocked(catalogEnabled).mockResolvedValue(true)
+    vi.mocked(runCatalogTool).mockResolvedValueOnce({ modelo: "PIX", enviadas: 1, erro: null })
+    const { env, fetchMock } = setup(decision({ reply: "O PIX é uma opção compacta.", recommendedModel: "PIX" }), 2, { recommendedProductPhotoEnabled: true })
+
+    await autoReply(env, "org", "conversation", "latest")
+
+    expect(runCatalogTool).toHaveBeenCalledWith(
+      env, "org", "conversation", "enviarFotoProdutoRecomendado", { busca: "PIX", quantidade: 1 },
+      expect.objectContaining({ inboundExternalId: "latest" }),
+    )
+    expect(vi.mocked(runCatalogTool).mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(sendText).mock.invocationCallOrder[0]!)
+    expect(vi.mocked(sendText).mock.calls[0]?.[3]).toBe("O PIX é uma opção compacta.")
+    const request = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body))
+    expect(request.text.format.schema.required).toContain("recommendedModel")
+  })
+
+  it("avisa o cliente e solicita a equipe quando não consegue enviar a foto recomendada", async () => {
+    vi.mocked(catalogEnabled).mockResolvedValue(true)
+    vi.mocked(runCatalogTool).mockResolvedValueOnce({ modelo: "PIX", enviadas: 0, erro: null })
+    const { env, statements } = setup(decision({ reply: "O PIX é uma opção compacta.", recommendedModel: "PIX" }), 2, { recommendedProductPhotoEnabled: true })
+
+    await autoReply(env, "org", "conversation", "latest")
+
+    expect(vi.mocked(sendText).mock.calls[0]?.[3]).toContain("Não consegui enviar a foto")
+    expect(statements.some((sql) => sql.includes("UPDATE conversations SET human_requested_at"))).toBe(true)
+  })
+
+  it("não envia foto sem recomendação ou quando um atendente assumiu", async () => {
+    vi.mocked(catalogEnabled).mockResolvedValue(true)
+    const first = setup(decision({ recommendedModel: null }), 2, { recommendedProductPhotoEnabled: true })
+    await autoReply(first.env, "org", "conversation", "latest")
+    const second = setup(decision({ recommendedModel: "PIX" }), 2, { takenOver: true, recommendedProductPhotoEnabled: true })
+    await autoReply(second.env, "org", "conversation", "latest")
+    const disabled = setup(decision({ recommendedModel: "PIX" }))
+    await autoReply(disabled.env, "org", "conversation", "latest")
+    expect(runCatalogTool).not.toHaveBeenCalled()
+  })
+
   it("envia a saudação aceita pela API antes de iniciar o catálogo no primeiro contato", async () => {
     vi.mocked(catalogEnabled).mockResolvedValue(true)
     const { env, statements, fetchMock } = setup(decision(), 1, {

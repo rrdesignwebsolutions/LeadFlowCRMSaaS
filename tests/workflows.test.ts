@@ -499,11 +499,61 @@ describe("execução de fluxos", () => {
       const outcome = await executeInboundWorkflows(env, "org", "conversation", externalId, hooks)
       expect(outcome.matched).toBe(true)
       expect(menus).toBe(1)
-      expect(catalogs).toBe(index === 0 ? 1 : 1)
+      expect(catalogs).toBe(index === 0 ? 1 : 2)
     }
     expect(messages.some((text) => text.includes("catálogo completo"))).toBe(true)
     expect(db.prepare("SELECT ai_state, human_requested_at FROM conversations WHERE id='conversation'").get())
       .toMatchObject({ ai_state: "HUMANO", human_requested_at: expect.any(String) })
+    db.close()
+  })
+
+  it("informa pagamentos antes de enfileirar o catálogo ao escolher preços, sem repetir em retentativa", async () => {
+    const { db, env, call } = setup()
+    db.exec("INSERT INTO ai_settings(organization_id,enabled) VALUES('org',1)")
+    env.OPENAI_API_KEY = "test"
+    const definition = JSON.stringify(GOO_THEO_WORKFLOW)
+    db.prepare("INSERT INTO workflows(id,organization_id,name,status,draft_json,published_json,version) VALUES('goo','org','GoO','active',?,?,1)")
+      .run(definition, definition)
+    db.prepare(`INSERT INTO messages(id,organization_id,conversation_id,external_id,direction,type,body,status,context_json)
+      VALUES('price','org','conversation','price','inbound','interactive','Preços e pagamento','received',?)`)
+      .run(JSON.stringify({ interactive_reply_id: "goo-precos" }))
+    const events: string[] = []
+    const hooks = {
+      async sendMessage(text: string) { events.push(text) },
+      async sendList() {},
+      async sendCatalog() { events.push("catalog-queued") },
+    }
+    const preview = await call("/goo/test", "POST", { message: "Preços e pagamento", menuChoice: "goo-precos" })
+    const simulation = await preview!.json()
+    expect(simulation.steps.map((step: { kind: string }) => step.kind)).toEqual(
+      expect.arrayContaining(["send_message", "send_catalog"]),
+    )
+    expect(await executeInboundWorkflows(env, "org", "conversation", "price", hooks))
+      .toMatchObject({ sentMessage: true, continueAfterSend: false })
+    await executeInboundWorkflows(env, "org", "conversation", "price", hooks)
+    expect(events).toHaveLength(2)
+    expect(events[0]).toMatch(/Pix.*dinheiro.*21 vezes.*Sicredi.*36 parcelas.*disposição/i)
+    expect(events[1]).toBe("catalog-queued")
+    db.close()
+  })
+
+  it("retoma o enfileiramento de preços sem repetir a mensagem após uma falha", async () => {
+    const { db, env } = setup()
+    db.exec("INSERT INTO ai_settings(organization_id,enabled) VALUES('org',1)")
+    env.OPENAI_API_KEY = "test"
+    const definition = JSON.stringify(GOO_THEO_WORKFLOW)
+    db.prepare("INSERT INTO workflows(id,organization_id,name,status,draft_json,published_json,version) VALUES('goo','org','GoO','active',?,?,1)")
+      .run(definition, definition)
+    db.prepare(`INSERT INTO messages(id,organization_id,conversation_id,external_id,direction,type,body,status,context_json)
+      VALUES('price','org','conversation','price','inbound','interactive','Preços e pagamento','received',?)`)
+      .run(JSON.stringify({ interactive_reply_id: "goo-precos" }))
+    const sendMessage = vi.fn(async () => {})
+    const sendCatalog = vi.fn().mockRejectedValueOnce(new Error("fila indisponível")).mockResolvedValueOnce(undefined)
+    const hooks = { sendMessage, sendCatalog, async sendList() {} }
+    await expect(executeInboundWorkflows(env, "org", "conversation", "price", hooks)).rejects.toThrow("fila indisponível")
+    await executeInboundWorkflows(env, "org", "conversation", "price", hooks)
+    expect(sendMessage).toHaveBeenCalledOnce()
+    expect(sendCatalog).toHaveBeenCalledTimes(2)
     db.close()
   })
 

@@ -311,11 +311,17 @@ export const GOO_THEO_WORKFLOW: WorkflowDefinition = {
     })),
     ...gooChoices.slice(0, -1).map((choice, index): WorkflowNode => ({
       id: `resposta-${index}`, type: "action",
-      kind: index === 0 ? "send_catalog" : "reply_with_ai",
-      config: { customLabel: index === 0 ? "Enviar catálogo completo" : `Theo: ${choice.label}` },
+      kind: index === 0 ? "send_catalog" : index === 1 ? "send_message" : "reply_with_ai",
+      config: index === 1
+        ? {
+            customLabel: "Informar pagamento e catálogo",
+            text: "Aceitamos pagamento à vista por Pix ou dinheiro e cartão de crédito em até 21 vezes, conforme as condições de cada modelo. Também oferecemos financiamento pela Sicredi em até 36 parcelas, sujeito à análise e aprovação. Vou enviar o catálogo completo para você analisar. Se tiver dúvidas sobre os modelos, preços ou pagamentos, estou à disposição!",
+          }
+        : { customLabel: index === 0 ? "Enviar catálogo completo" : `Theo: ${choice.label}` },
       position: { x: 1450, y: 460 + index * 190 },
     })),
     { id: "aviso-catalogo", type: "action", kind: "send_message", config: { text: "Vou enviar o catálogo completo para você conhecer os modelos. Se tiver alguma dúvida, estou à disposição!", customLabel: "Avisar envio do catálogo" }, position: { x: 1200, y: 460 } },
+    { id: "catalogo-precos", type: "action", kind: "send_catalog", config: { customLabel: "Enviar catálogo completo" }, position: { x: 1750, y: 650 } },
     { id: "aviso-humano", type: "action", kind: "send_message", config: { text: "Entendi! Vou avisar a equipe para ajudar você.", customLabel: "Confirmar solicitação" }, position: { x: 1950, y: 1600 } },
     { id: "atendimento-humano", type: "action", kind: "assign_to_human", config: { customLabel: "Solicitar equipe", pauseAI: true }, position: { x: 2300, y: 1600 } },
     { id: "texto-livre", type: "action", kind: "reply_with_ai", config: { customLabel: "Theo: dúvidas em texto livre" }, position: { x: 900, y: 1790 } },
@@ -331,5 +337,6 @@ export const GOO_THEO_WORKFLOW: WorkflowDefinition = {
     ]),
     { id: "humano-aviso", source: "aviso-humano", target: "atendimento-humano" },
     { id: "aviso-enviar", source: "aviso-catalogo", target: "resposta-0" },
+    { id: "precos-enviar", source: "resposta-1", target: "catalogo-precos" },
   ],
 }

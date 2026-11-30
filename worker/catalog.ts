@@ -878,7 +878,7 @@ export type CatalogToolState = {
   inboundExternalId?: string
 }
 
-async function findProducts(env: Env, organizationId: string, query: string) {
+async function findProducts(env: Env, organizationId: string, query: string, exactOnly = false) {
   const wanted = normalize(query)
 
   if (!wanted) return []
@@ -900,7 +900,7 @@ async function findProducts(env: Env, organizationId: string, query: string) {
 
   const exact = rows.filter((p) => keys(p).includes(wanted))
 
-  if (exact.length) return exact
+  if (exact.length || exactOnly) return exact
 
   return rows.filter((p) =>
     keys(p).some((k) => k.includes(wanted) || wanted.includes(k)),
@@ -3060,7 +3060,7 @@ export async function runCatalogTool(
     }
   }
 
-  const matches = await findProducts(env, organizationId, search)
+  const matches = await findProducts(env, organizationId, search, name === "enviarFotoProdutoRecomendado")
 
   if (!matches.length)
     return {
@@ -3100,7 +3100,7 @@ export async function runCatalogTool(
     return { modelo: product.model, fotosAprovadas: row?.n ?? 0 }
   }
 
-  if (name === "enviarFotoProduto") {
+  if (name === "enviarFotoProduto" || name === "enviarFotoProdutoRecomendado") {
     const quantity = Math.max(
       1,
 

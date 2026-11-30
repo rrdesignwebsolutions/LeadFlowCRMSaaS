@@ -3,7 +3,7 @@ import { Bot, FileText, Trash2, Upload } from "lucide-react";
 import { api, errorMessage } from "./api";
 
 type Doc = { id: string; name: string; size: number; sourceType: string; sourceUrl: string | null; question: string | null; answer: string | null; createdAt: string };
-type Settings = { enabled: boolean; assistantName: string; instructions: string; mediaProcessingEnabled: boolean; responseStyle: string; businessDescription: string; language: string };
+type Settings = { enabled: boolean; assistantName: string; instructions: string; mediaProcessingEnabled: boolean; recommendedProductPhotoEnabled: boolean; responseStyle: string; businessDescription: string; language: string };
 
 export default function AISettings({ canEdit }: { canEdit: boolean }) {
   const [settings, setSettings] = useState<Settings | null>(null);
@@ -40,6 +40,7 @@ export default function AISettings({ canEdit }: { canEdit: boolean }) {
           assistantName: form.get("assistantName"),
           instructions: form.get("instructions"),
           mediaProcessingEnabled: form.get("mediaProcessingEnabled") === "on",
+          recommendedProductPhotoEnabled: form.get("recommendedProductPhotoEnabled") === "on",
           responseStyle: form.get("responseStyle"),
           businessDescription: form.get("businessDescription"),
           language: form.get("language"),
@@ -134,6 +135,13 @@ export default function AISettings({ canEdit }: { canEdit: boolean }) {
         </label>
         <label>Instruções da empresa (tom, horários, políticas, o que nunca prometer)
           <textarea name="instructions" rows={12} defaultValue={settings.instructions} disabled={!canEdit} />
+        </label>
+        <label>
+          <span>
+            <input type="checkbox" name="recommendedProductPhotoEnabled" defaultChecked={settings.recommendedProductPhotoEnabled} disabled={!canEdit} />
+            Enviar foto principal ao recomendar um modelo
+          </span>
+          <small className="muted">A IA envia a foto principal e os dados do produto recomendado. Se não conseguir enviar a foto, solicita ajuda à equipe.</small>
         </label>
         <label>
           <span>

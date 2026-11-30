@@ -345,6 +345,7 @@ async function extractPdf(env: Env, bytes: Uint8Array) {
 }
 type Decision = {
   reply: string
+  recommendedModel: string | null
   handoff: boolean
   offerSalesperson: boolean
   offerFinancingSimulation: boolean
@@ -371,6 +372,7 @@ const decisionSchema = {
   additionalProperties: false,
   properties: {
     reply: { type: "string" },
+    recommendedModel: nullableString,
     handoff: { type: "boolean" },
     offerSalesperson: { type: "boolean" },
     offerFinancingSimulation: { type: "boolean" },
@@ -411,7 +413,7 @@ const decisionSchema = {
       ],
     },
   },
-  required: ["reply", "handoff", "offerSalesperson", "offerFinancingSimulation", "financingNameClean", "financingGoodScore", "lead"],
+  required: ["reply", "recommendedModel", "handoff", "offerSalesperson", "offerFinancingSimulation", "financingNameClean", "financingGoodScore", "lead"],
 }
 const clip = (value: unknown, max: number) =>
   typeof value === "string" && value.trim() ? value.trim().slice(0, max) : null
@@ -474,6 +476,12 @@ const CATALOG_RULES = `CATÁLOGO (ferramentas)
 - Não repita fotos já enviadas na conversa sem o cliente pedir.
 `
 
+const RECOMMENDED_PHOTO_RULES = `FOTO DO MODELO RECOMENDADO
+- Quando recomendar um modelo específico adequado ao interesse do cliente, preencha recommendedModel com o nome ou modelo exato do produto autorizado no catálogo. O sistema enviará automaticamente sua foto principal com os dados do produto. Não preencha para mera menção, opções ainda não escolhidas ou um produto já apresentado, a menos que o cliente peça novamente. Se não recomendar um modelo específico, use null.
+- A foto automática é enviada depois da sua decisão; não afirme na resposta que ela já foi enviada ou entregue. Não confunda o modelo PIX com a forma de pagamento Pix.
+- Não use enviarFotoProduto para a recomendação automática: o sistema envia a foto principal. Para pedidos explícitos de fotos, envie só a primeira, a menos que o cliente peça mais fotos.
+`
+
 function systemPrompt(
   settings: {
     assistant_name: string
@@ -481,6 +489,7 @@ function systemPrompt(
     responseStyle?: string
     businessDescription?: string
     language?: string
+    recommendedProductPhotoEnabled?: number
   },
   organization: string,
   knowledge: string,
@@ -538,6 +547,7 @@ REGRAS
 ${QUALIFICATION_RULES}
 
 ${catalog ? CATALOG_RULES : ""}
+${catalog && settings.recommendedProductPhotoEnabled === 1 ? RECOMMENDED_PHOTO_RULES : ""}
 ${
   settings.businessDescription
     ? `SOBRE A EMPRESA\n${settings.businessDescription}\n`
@@ -562,6 +572,7 @@ export async function previewWorkflowAI(
 
   const settings = await env.DB.prepare(
     `SELECT s.assistant_name,s.instructions,s.response_style responseStyle,
+       s.recommended_product_photo_enabled recommendedProductPhotoEnabled,
        s.business_description businessDescription,s.language,o.name organization
      FROM ai_settings s JOIN organizations o ON o.id=s.organization_id
      WHERE s.organization_id=?`,
@@ -571,6 +582,7 @@ export async function previewWorkflowAI(
       assistant_name: string
       instructions: string
       responseStyle: string
+      recommendedProductPhotoEnabled: number
       businessDescription: string
       language: string
       organization: string
@@ -622,6 +634,7 @@ export async function previewWorkflowAI(
 MODO DE TESTE (prioridade sobre instruções de envio e encaminhamento)
 - Esta é uma simulação isolada. Nenhuma mensagem, catálogo ou foto será enviada, registrada ou enfileirada, e nenhum vendedor será acionado.
 - Ferramentas de envio apenas simulam a ação. Nunca afirme que algo foi enviado, entregue ou que a equipe foi avisada; explique que seria uma simulação.
+- Neste teste não existe o campo recommendedModel; use enviarFotoProduto para simular a apresentação de um modelo recomendado.
 - Não afirme que dados do lead foram atualizados.
 - Use o campo handoff para indicar quando o atendimento real precisaria da equipe; não inclua nomes de campos ou metadados na resposta ao cliente.
 - ${financingEnabled ? "Se o cliente pediu simulação de financiamento, sinalize offerFinancingSimulation=true e convide-o a usar o botão simulado." : "A opção de registrar simulação de financiamento está indisponível: use offerFinancingSimulation=false e não prometa registrá-la."}
@@ -693,7 +706,7 @@ export async function autoReply(
   if (!env.OPENAI_API_KEY) return
 
   const settings = await env.DB.prepare(
-    "SELECT enabled,assistant_name,instructions,media_processing_enabled mediaProcessingEnabled,response_style responseStyle,business_description businessDescription,language FROM ai_settings WHERE organization_id=?",
+    "SELECT enabled,assistant_name,instructions,media_processing_enabled mediaProcessingEnabled,recommended_product_photo_enabled recommendedProductPhotoEnabled,response_style responseStyle,business_description businessDescription,language FROM ai_settings WHERE organization_id=?",
   )
     .bind(organizationId)
     .first<{
@@ -701,6 +714,7 @@ export async function autoReply(
       assistant_name: string
       instructions: string
       mediaProcessingEnabled: number
+      recommendedProductPhotoEnabled: number
       responseStyle: string
       businessDescription: string
       language: string
@@ -981,6 +995,7 @@ async function generateReply(
     assistant_name: string
     instructions: string
     mediaProcessingEnabled: number
+    recommendedProductPhotoEnabled: number
     responseStyle: string
     businessDescription: string
     language: string
@@ -1337,12 +1352,8 @@ async function generateReply(
   const generatedReply =
     typeof decision.reply === "string" ? decision.reply.trim() : ""
   const usedFallbackReply = !generatedReply
-  const reply = generatedReply ||
+  let reply = generatedReply ||
     "Recebi sua mensagem! 😊 Estou aqui para ajudar. Pode me contar um pouco mais sobre o que você precisa?"
-  const replyParts = splitReply(
-    reply,
-    (offerSalesperson || offerFinancing) && !usedFallbackReply ? 1024 : MAX_WHATSAPP_AI_MESSAGE,
-  )
   if (usedFallbackReply)
     console.warn("whatsapp_ai_empty_reply_fallback", {
       organizationId,
@@ -1392,6 +1403,30 @@ async function generateReply(
     .bind(conversationId, organizationId)
     .first()
   if (!stillAssignedToAi) return true
+
+  let productPhotoFailed = false
+  if (useCatalog && settings.recommendedProductPhotoEnabled === 1 && !usedFallbackReply && typeof decision.recommendedModel === "string" && decision.recommendedModel.trim()) {
+    const result = await runCatalogTool(
+      env, organizationId, conversationId, "enviarFotoProdutoRecomendado",
+      { busca: decision.recommendedModel.trim(), quantidade: 1 }, toolState,
+    )
+    const photo = result && typeof result === "object" ? result as {
+      enviadas?: number
+      jaEnviadasNestaResposta?: number
+      erro?: string | null
+    } : null
+    if (!photo || photo.erro || !(Number(photo.enviadas) > 0 || Number(photo.jaEnviadasNestaResposta) > 0)) {
+      productPhotoFailed = true
+      console.error("whatsapp_ai_recommended_product_photo_failed", {
+        organizationId, conversationId, error: photo?.erro ?? "foto ou produto indisponível",
+      })
+      reply += "\n\nNão consegui enviar a foto do modelo agora. Vou pedir ajuda à equipe."
+    }
+  }
+  const replyParts = splitReply(
+    reply,
+    (offerSalesperson || offerFinancing) && !usedFallbackReply ? 1024 : MAX_WHATSAPP_AI_MESSAGE,
+  )
 
   await env.DB.prepare(
     `UPDATE leads SET
@@ -1461,7 +1496,7 @@ async function generateReply(
       throw new Error(`envio da resposta da IA falhou (${sent.status})`)
   }
 
-  if (decision.handoff)
+  if (decision.handoff || productPhotoFailed)
     await requestHuman(env, organizationId, conversationId, false)
 
   return true
@@ -1900,7 +1935,7 @@ export async function aiRoutes(
   if (path === "/api/ai/settings" && request.method === "GET") {
     const settings = await env.DB.prepare(
       `SELECT enabled,assistant_name assistantName,instructions,
-       media_processing_enabled mediaProcessingEnabled,response_style responseStyle,
+       media_processing_enabled mediaProcessingEnabled,recommended_product_photo_enabled recommendedProductPhotoEnabled,response_style responseStyle,
        business_description businessDescription,language
        FROM ai_settings WHERE organization_id=?`,
     )
@@ -1910,6 +1945,7 @@ export async function aiRoutes(
         assistantName: string
         instructions: string
         mediaProcessingEnabled: number
+        recommendedProductPhotoEnabled: number
         responseStyle: string
         businessDescription: string
         language: string
@@ -1921,6 +1957,7 @@ export async function aiRoutes(
         assistantName: settings?.assistantName ?? "Assistente",
         instructions: settings?.instructions ?? "",
         mediaProcessingEnabled: !!settings?.mediaProcessingEnabled,
+        recommendedProductPhotoEnabled: !!settings?.recommendedProductPhotoEnabled,
         responseStyle: settings?.responseStyle ?? "balanced",
         businessDescription: settings?.businessDescription ?? "",
         language: settings?.language ?? "pt-BR",
@@ -1963,16 +2000,21 @@ export async function aiRoutes(
       typeof body.businessDescription === "string"
         ? body.businessDescription.trim().slice(0, 4000)
         : ""
+    const recommendedProductPhotoEnabled =
+      typeof body.recommendedProductPhotoEnabled === "boolean"
+        ? (body.recommendedProductPhotoEnabled ? 1 : 0)
+        : null
 
     await env.DB.prepare(
       `INSERT INTO ai_settings(
          organization_id,enabled,assistant_name,instructions,media_processing_enabled,
-         response_style,business_description,language
-       ) VALUES(?,?,?,?,?,?,?,?)
+         response_style,business_description,language,recommended_product_photo_enabled
+       ) VALUES(?,?,?,?,?,?,?,?,COALESCE(?,0))
        ON CONFLICT(organization_id) DO UPDATE SET
          enabled=excluded.enabled,assistant_name=excluded.assistant_name,
          instructions=excluded.instructions,
          media_processing_enabled=excluded.media_processing_enabled,
+         recommended_product_photo_enabled=CASE WHEN ? IS NULL THEN ai_settings.recommended_product_photo_enabled ELSE excluded.recommended_product_photo_enabled END,
          response_style=excluded.response_style,
          business_description=excluded.business_description,
          language=excluded.language,updated_at=CURRENT_TIMESTAMP`,
@@ -1986,6 +2028,8 @@ export async function aiRoutes(
         responseStyle,
         businessDescription,
         language,
+        recommendedProductPhotoEnabled,
+        recommendedProductPhotoEnabled,
       )
       .run()
 

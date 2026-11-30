@@ -205,6 +205,31 @@ afterEach(() => {
 })
 
 describe("envio integral do catálogo aprovado", () => {
+  it("envia apenas a foto principal do modelo recomendado e não aceita correspondência parcial", async () => {
+    const { db, env, files } = setup()
+    addProduct(db, "PIX", "org")
+    addProduct(db, "BLOQUEADO", "org", { authorized: 0 })
+    addImage(db, "PIX", "primary")
+    db.exec("INSERT INTO catalog_images(id,organization_id,product_id,r2_key,mime,size,is_primary) VALUES('second','org','PIX','second','image/png',4,0)")
+    files.set("primary", new Uint8Array([1, 2, 3, 4]))
+    files.set("second", new Uint8Array([1, 2, 3, 4]))
+    const { fileMock } = mockAcceptedMessages()
+    const state = { sentImages: new Set<string>(), attemptedImages: new Set<string>(), imageFailures: new Map<string, string>(), inboundExternalId: "inbound" }
+
+    expect(await runCatalogTool(env, "org", "conv", "enviarFotoProdutoRecomendado", { busca: "PIX", quantidade: 1 }, state))
+      .toMatchObject({ modelo: "PIX", enviadas: 1 })
+    expect(fileMock).toHaveBeenCalledOnce()
+    expect((fileMock.mock.calls[0]?.[3] as File).name).toBe("PIX-1.png")
+    expect(await runCatalogTool(env, "org", "conv", "enviarFotoProdutoRecomendado", { busca: "PIX inexistente", quantidade: 1 }, state))
+      .toMatchObject({ encontrado: false })
+    expect(await runCatalogTool(env, "org", "conv", "enviarFotoProdutoRecomendado", { busca: "BLOQUEADO", quantidade: 1 }, state))
+      .toMatchObject({ autorizado: false })
+    expect(await runCatalogTool(env, "org", "conv", "enviarFotoProdutoRecomendado", { busca: "PIX", quantidade: 1 }, state))
+      .toMatchObject({ enviadas: 0, jaEnviadasNestaResposta: 1 })
+    expect(fileMock).toHaveBeenCalledOnce()
+    db.close()
+  })
+
   it("salva, edita e remove o valor total no cartão sem alterar as parcelas", async () => {
     const { db, env } = setup()
     db.exec("INSERT INTO users(id,email,name,password_hash,password_salt) VALUES('user','user@example.test','Usuário','hash','salt')")
