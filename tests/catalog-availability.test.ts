@@ -41,6 +41,8 @@ function product(
 
     cardInstallmentText: null,
 
+    cardTotalText: null,
+
     status: "approved",
 
     authorized: 1,

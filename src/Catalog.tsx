@@ -6,7 +6,7 @@ import { formatCentsInput, formatExistingCurrency } from "./currency";
 type Spec = { label: string; value: string };
 type Product = {
   id: string; name: string; model: string; version: string | null; brand: string | null; category: string | null;
-  description: string | null; specs: Spec[]; priceText: string | null; salePriceText: string | null; cardInstallments: string | null; cardInstallmentText: string | null; status: "draft" | "approved" | "rejected";
+  description: string | null; specs: Spec[]; priceText: string | null; salePriceText: string | null; cardInstallments: string | null; cardInstallmentText: string | null; cardTotalText: string | null; status: "draft" | "approved" | "rejected";
   authorized: boolean; availability: "unknown" | "in_stock" | "out_of_stock"; availabilityAt: string | null;
   stockConfirmed: boolean; images: Array<{ id: string; isPrimary: boolean }>;
 };
@@ -79,7 +79,7 @@ function ProductForm({ product, busy, onSubmit, onCancel }: {
     onSubmit({
       name: f.get("name"), model: f.get("model"), version: f.get("version"), brand: f.get("brand"),
       category: f.get("category"), priceText: f.get("priceText"), salePriceText: f.get("salePriceText"),
-      cardInstallments: f.get("cardInstallments"), cardInstallmentText: f.get("cardInstallmentText"), description: f.get("description"),
+      cardInstallments: f.get("cardInstallments"), cardInstallmentText: f.get("cardInstallmentText"), cardTotalText: f.get("cardTotalText"), description: f.get("description"),
       specs: textToSpecs(String(f.get("specs") ?? "")),
     }, files);
     if (!product) form.reset();
@@ -95,6 +95,7 @@ function ProductForm({ product, busy, onSubmit, onCancel }: {
       <label>Preço normal à vista no Pix ou dinheiro (opcional)<CurrencyInput name="priceText" value={product?.priceText} placeholder="R$ 0,00" /></label>
       <label>Nº de parcelas no cartão (opcional)<input name="cardInstallments" inputMode="numeric" maxLength={10} defaultValue={product?.cardInstallments ?? ""} placeholder="Ex.: 12" /></label>
       <label>Valor da parcela no cartão (opcional, personalizável)<CurrencyInput name="cardInstallmentText" value={product?.cardInstallmentText} placeholder="R$ 0,00" /></label>
+      <label>Valor total no cartão (opcional)<CurrencyInput name="cardTotalText" value={product?.cardTotalText} placeholder="R$ 0,00" /></label>
       <p className="muted">Financiamos em até 36x pela Sicredi, com ou sem entrada, somente para pessoas com nome limpo, sem restrições.</p>
       <label>Preço de oferta à vista no Pix ou dinheiro (opcional, preencha quando houver promoção)<CurrencyInput name="salePriceText" value={product?.salePriceText} placeholder="R$ 0,00" /></label>
       <label>Descrição<textarea name="description" rows={3} maxLength={2000} defaultValue={product?.description ?? ""} /></label>

@@ -30,6 +30,8 @@ A migração aditiva `0022_whatsapp_reliability.sql` registra origem, disponibil
 
 A migração aditiva `0023_ai_conversation_state.sql` separa o estado da IA (`IA_ATIVA`/`HUMANO`) e do catálogo (`PENDENTE`/`ENVIANDO`/`ENVIADO`/`FALHOU`). Aplique-a antes de publicar o Worker. Mensagens antigas sem job são recuperadas pelo cron somente quando têm conteúdo processável, ainda estão dentro da janela de atendimento e não possuem resposta anterior registrada.
 
+A migração `0032_catalog_card_total.sql` adiciona o valor total opcional no cartão aos produtos. Preencha o total manualmente; ele não é calculado a partir das parcelas e é informado no catálogo e à IA quando cadastrado.
+
 ## Assinaturas recorrentes — InfinitePay
 
 1. No app InfinitePay, habilite as assinaturas/Planos e Recorrências e crie um plano mensal para cada faixa exibida em **Planos** (Essencial R$ 119, Pro R$ 149 e Scale R$ 249).

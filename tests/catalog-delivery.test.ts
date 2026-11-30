@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 import type { Env, Session } from "../worker/index"
 
 import {
+  catalogRoutes,
   queueCatalogDelivery,
   processPendingCatalogDeliveries,
   recoverUnqueuedCatalogDeliveries,
@@ -204,6 +205,60 @@ afterEach(() => {
 })
 
 describe("envio integral do catálogo aprovado", () => {
+  it("salva, edita e remove o valor total no cartão sem alterar as parcelas", async () => {
+    const { db, env } = setup()
+    db.exec("INSERT INTO users(id,email,name,password_hash,password_salt) VALUES('user','user@example.test','Usuário','hash','salt')")
+    const auth: Session = { userId: "user", organizationId: "org", role: "admin" }
+    const call = (path: string, method: string, body?: object) => {
+      const url = new URL(`https://example.test${path}`)
+      return catalogRoutes(new Request(url, {
+        method,
+        headers: { "content-type": "application/json" },
+        body: body ? JSON.stringify(body) : undefined,
+      }), env, url, auth)
+    }
+
+    const created = await call("/api/catalog/products", "POST", {
+      name: "Scooter", model: "TESTE", cardInstallments: "12",
+      cardInstallmentText: "R$ 100,00", cardTotalText: "R$ 1.250,00",
+    })
+    expect(created?.status).toBe(201)
+    const { id } = await created!.json() as { id: string }
+    const listed = await call("/api/catalog/products", "GET")
+    expect(await listed!.json()).toMatchObject({
+      products: [{ cardInstallments: "12", cardInstallmentText: "R$ 100,00", cardTotalText: "R$ 1.250,00" }],
+    })
+    expect(await runCatalogTool(env, "org", "conv", "consultarProduto", { busca: "TESTE" }, {
+      sentImages: new Set(), attemptedImages: new Set(), imageFailures: new Map(),
+    })).toMatchObject({ precoCartao: "12x de R$ 100,00 no cartão", precoTotalCartao: "R$ 1.250,00" })
+
+    expect((await call(`/api/catalog/products/${id}`, "PUT", { cardTotalText: "R$ 1.300,00" }))?.status).toBe(200)
+    expect(db.prepare("SELECT card_total_text,card_installments FROM catalog_products WHERE id=?").get(id))
+      .toMatchObject({ card_total_text: "R$ 1.300,00", card_installments: "12" })
+    expect((await call(`/api/catalog/products/${id}`, "PUT", { cardTotalText: "" }))?.status).toBe(200)
+    expect(db.prepare("SELECT card_total_text FROM catalog_products WHERE id=?").get(id))
+      .toMatchObject({ card_total_text: null })
+    db.close()
+  })
+
+  it("inclui parcelas e total cadastrados no catálogo manual e automático", async () => {
+    const { db, env } = setup()
+    addProduct(db, "CARTAO", "org")
+    db.exec("UPDATE catalog_products SET card_installments='12',card_installment_text='R$ 100,00',card_total_text='R$ 1.250,00' WHERE id='CARTAO'")
+    const { textMock } = mockAcceptedMessages()
+
+    await sendCatalog(env, { userId: "user", organizationId: "org", role: "admin" }, "conv", ["CARTAO"])
+    await queueCatalogDelivery(env, "org", "conv", "inbound-card")
+    await processPendingCatalogDeliveries(env, "org", "conv", 1)
+
+    expect(textMock).toHaveBeenCalledTimes(2)
+    for (const call of textMock.mock.calls) {
+      expect(call[3]).toContain("Cartão: 12x de R$ 100,00")
+      expect(call[3]).toContain("Total no cartão: R$ 1.250,00")
+    }
+    db.close()
+  })
+
   it("lista somente modelos aprovados e autorizados da empresa, independentemente do estoque", async () => {
     const { db, env } = setup()
     addProduct(db, "SEM-ESTOQUE", "org", { availability: "out_of_stock" })

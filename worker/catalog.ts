@@ -56,6 +56,8 @@ type ProductRow = {
 
   cardInstallmentText: string | null
 
+  cardTotalText: string | null
+
   status: string
 
   authorized: number
@@ -107,7 +109,7 @@ type CatalogDeliveryBatch = {
   messageId: string | null
 }
 
-const PRODUCT_COLUMNS = `id,name,model,version,brand,category,description,specs,price_text priceText,sale_price_text salePriceText,card_installments cardInstallments,card_installment_text cardInstallmentText,status,authorized_for_sale authorized,availability,availability_updated_at availabilityAt,updated_at updatedAt`
+const PRODUCT_COLUMNS = `id,name,model,version,brand,category,description,specs,price_text priceText,sale_price_text salePriceText,card_installments cardInstallments,card_installment_text cardInstallmentText,card_total_text cardTotalText,status,authorized_for_sale authorized,availability,availability_updated_at availabilityAt,updated_at updatedAt`
 
 function parseSpecs(raw: unknown): Spec[] {
   let value = raw
@@ -343,7 +345,7 @@ export async function catalogRoutes(
     const id = uid()
 
     await env.DB.prepare(
-      "INSERT INTO catalog_products(id,organization_id,name,model,version,brand,category,description,specs,price_text,sale_price_text,card_installments,card_installment_text,status,authorized_for_sale,created_by) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,'approved',1,?)",
+      "INSERT INTO catalog_products(id,organization_id,name,model,version,brand,category,description,specs,price_text,sale_price_text,card_installments,card_installment_text,card_total_text,status,authorized_for_sale,created_by) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,'approved',1,?)",
     )
 
       .bind(
@@ -372,6 +374,8 @@ export async function catalogRoutes(
         clip(body.cardInstallments, 10),
 
         clip(body.cardInstallmentText, 80),
+
+        clip(body.cardTotalText, 80),
 
         auth.userId,
       )
@@ -465,6 +469,8 @@ export async function catalogRoutes(
       text("cardInstallments", "card_installments", 10)
 
       text("cardInstallmentText", "card_installment_text", 80)
+
+      text("cardTotalText", "card_total_text", 80)
     } catch (error) {
       return json({ error: (error as Error).message }, 400)
     }
@@ -915,6 +921,8 @@ const summarize = (p: ProductRow) => ({
 
   precoCartao: cardLine(p) || null,
 
+  precoTotalCartao: p.cardTotalText,
+
   financiamento: FINANCING_NOTE,
 
   ...(p.salePriceText
@@ -959,6 +967,8 @@ function productCaption(p: ProductRow) {
         : "",
 
     cardLine(p),
+
+    p.cardTotalText ? `Total no cartão: ${p.cardTotalText}` : "",
 
     FINANCING_NOTE,
   ]
@@ -1011,10 +1021,12 @@ function catalogProductText(product: ProductRow) {
     price,
 
     product.cardInstallmentText
-      ? `Cartão: ${product.cardInstallmentText}`
+      ? `Cartão: ${product.cardInstallments ? `${product.cardInstallments}x de ` : ""}${product.cardInstallmentText}`
       : product.cardInstallments
         ? `Parcelamento: ${product.cardInstallments}x`
         : "",
+
+    product.cardTotalText ? `Total no cartão: ${product.cardTotalText}` : "",
 
     product.description,
 
