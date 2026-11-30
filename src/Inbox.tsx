@@ -1402,11 +1402,25 @@ export default function Inbox({
                   name="body"
                   rows={1}
                   onInput={fitComposer}
+                  onKeyDown={(event) => {
+                    if (
+                      event.key !== "Enter" ||
+                      event.shiftKey ||
+                      event.ctrlKey ||
+                      event.altKey ||
+                      event.metaKey ||
+                      event.nativeEvent.isComposing
+                    ) return
+                    event.preventDefault()
+                    if (!event.repeat && !sending && thread?.windowOpen)
+                      event.currentTarget.form?.requestSubmit()
+                  }}
                   placeholder={
                     file
                       ? "Adicione uma legenda (opcional)"
                       : "Digite uma mensagem"
                   }
+                  title="Enter para enviar; Shift+Enter para nova linha"
                   maxLength={4096}
                   autoComplete="off"
                   aria-label="Mensagem"
