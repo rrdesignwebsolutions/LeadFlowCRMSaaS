@@ -883,6 +883,7 @@ function Shell({
 
           {view === "leads" && (
             <Leads
+              organizationId={me.organizationId}
               leads={leads}
               loadError={loadError || leadsRefreshError}
               onChanged={reload}

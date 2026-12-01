@@ -143,26 +143,53 @@ const sortOptions: { value: SortOption; label: string; group: "score" | "date" }
 const priority: Record<string, number> = { hot: 0, negotiating: 1, qualified: 2, follow_up: 3, financial_pending: 4, in_service: 5, new: 6, not_contacted: 7, cold: 8, sold: 9, lost: 10 };
 
 export function sortLeads<T extends Pick<Lead, "status" | "aiScore" | "createdAt">>(leads: T[], options: SortOption[]): T[] {
-  const date = (value: string) => {
-    const iso = value.includes(" ") ? `${value.replace(" ", "T")}Z` : value;
+  const scoreSort = options.find((option) => option === "score-desc" || option === "score-asc");
+  const dateSort = options.find((option) => option === "newest" || option === "oldest");
+  const formatter = new Intl.DateTimeFormat("sv-SE", { timeZone: "America/Sao_Paulo", year: "numeric", month: "2-digit", day: "2-digit" });
+  const dates = new Map<T, { timestamp: number; day: string } | null>();
+  if (dateSort) for (const lead of leads) {
+    const iso = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.\d+)?$/.test(lead.createdAt)
+      ? `${lead.createdAt.replace(" ", "T")}Z` : lead.createdAt;
     const timestamp = Date.parse(iso);
-    return Number.isNaN(timestamp) ? null : timestamp;
+    dates.set(lead, Number.isNaN(timestamp) ? null : { timestamp, day: formatter.format(timestamp) });
+  }
+  const compareNullable = (left: number | null, right: number | null, descending: boolean) => {
+    if (left === null || right === null) return left === right ? 0 : left === null ? 1 : -1;
+    return descending ? right - left : left - right;
   };
   return [...leads].sort((a, b) => {
     if (!options.length) return (priority[a.status] ?? 9) - (priority[b.status] ?? 9) || (b.aiScore ?? -1) - (a.aiScore ?? -1);
-    for (const option of options) {
-      const byScore = option === "score-desc" || option === "score-asc";
-      const left = byScore ? a.aiScore : date(a.createdAt);
-      const right = byScore ? b.aiScore : date(b.createdAt);
-      if (left === null || right === null) {
-        if (left !== right) return left === null ? 1 : -1;
-      } else {
-        const difference = left - right;
-        if (difference) return option === "score-desc" || option === "newest" ? -difference : difference;
+    const leftDate = dates.get(a) ?? null;
+    const rightDate = dates.get(b) ?? null;
+    if (dateSort && scoreSort) {
+      if (!leftDate || !rightDate) {
+        if (leftDate !== rightDate) return leftDate ? -1 : 1;
+      } else if (leftDate.day !== rightDate.day) {
+        return dateSort === "newest" ? rightDate.day.localeCompare(leftDate.day) : leftDate.day.localeCompare(rightDate.day);
       }
     }
-    return 0;
+    if (scoreSort) {
+      const byScore = compareNullable(a.aiScore, b.aiScore, scoreSort === "score-desc");
+      if (byScore) return byScore;
+    }
+    return dateSort ? compareNullable(leftDate?.timestamp ?? null, rightDate?.timestamp ?? null, dateSort === "newest") : 0;
   });
+}
+
+function readLeadSort(organizationId: string): SortOption[] {
+  try {
+    const saved = window.localStorage.getItem(`avflow-leads-sort:${organizationId}`);
+    if (!saved) return [];
+    const values: unknown = JSON.parse(saved);
+    const isSortOption = (value: unknown): value is SortOption => sortOptions.some((option) => option.value === value);
+    if (!Array.isArray(values) || values.length > 2 || !values.every(isSortOption)
+      || new Set(values.map((value) => sortOptions.find((option) => option.value === value)?.group)).size !== values.length)
+      throw new Error("Ordenação de leads salva inválida.");
+    return values;
+  } catch (error) {
+    console.warn("leads_sort_storage_read_failed", error);
+    return [];
+  }
 }
 
 function ScoreBadge({ score }: { score: number | null }) {
@@ -172,10 +199,12 @@ function ScoreBadge({ score }: { score: number | null }) {
   return <span className={`score-badge ${tone}`} title="Probabilidade de compra estimada pela IA (0 a 100)">{score} · {label}</span>;
 }
 
-export default function Leads({ leads, loadError, onChanged, canImport, onOpenConversation }: { leads: Lead[]; loadError: string; onChanged: () => void; canImport: boolean; onOpenConversation: (conversation: Conversation) => void }) {
+export default function Leads({ organizationId, leads, loadError, onChanged, canImport, onOpenConversation }: { organizationId: string; leads: Lead[]; loadError: string; onChanged: () => void; canImport: boolean; onOpenConversation: (conversation: Conversation) => void }) {
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState("all");
-  const [sort, setSort] = useState<SortOption[]>([]);
+  const [sort, setSort] = useState<SortOption[]>(() => readLeadSort(organizationId));
+  const [draftSort, setDraftSort] = useState<SortOption[]>(sort);
+  const [sortError, setSortError] = useState("");
   const [creating, setCreating] = useState(false);
   const [openId, setOpenId] = useState<string | null>(null);
   const [importing, setImporting] = useState(false);
@@ -184,6 +213,7 @@ export default function Leads({ leads, loadError, onChanged, canImport, onOpenCo
   const [openingId, setOpeningId] = useState<string | null>(null);
   const [conversationError, setConversationError] = useState<{ leadId: string; message: string } | null>(null);
   const importInput = useRef<HTMLInputElement>(null);
+  const sortDetails = useRef<HTMLDetailsElement>(null);
   const open = leads.find((l) => l.id === openId) ?? null;
 
   async function openConversation(lead: Lead) {
@@ -285,12 +315,24 @@ export default function Leads({ leads, loadError, onChanged, canImport, onOpenCo
   }, [leads, query, filter, sort]);
 
   function toggleSort(option: typeof sortOptions[number]) {
-    setSort((current) => {
+    setDraftSort((current) => {
       if (current.includes(option.value)) return current.filter((value) => value !== option.value);
       const sameGroup = current.findIndex((value) => sortOptions.find((item) => item.value === value)?.group === option.group);
       if (sameGroup < 0) return [...current, option.value];
       return current.map((value, index) => index === sameGroup ? option.value : value);
     });
+  }
+
+  function applySort() {
+    try {
+      window.localStorage.setItem(`avflow-leads-sort:${organizationId}`, JSON.stringify(draftSort));
+      setSort(draftSort);
+      setSortError("");
+      if (sortDetails.current) sortDetails.current.open = false;
+    } catch (error) {
+      console.warn("leads_sort_storage_write_failed", error);
+      setSortError("Não foi possível salvar a ordenação neste navegador.");
+    }
   }
 
   return (
@@ -314,20 +356,23 @@ export default function Leads({ leads, loadError, onChanged, canImport, onOpenCo
             <option value="all">Todos os status</option>
             {Object.entries(statusLabels).map(([v, l]) => <option key={v} value={v}>{l}</option>)}
           </select>
-          <details className="leads-sort" onKeyDown={(event) => { if (event.key === "Escape") event.currentTarget.open = false; }}>
+          <details ref={sortDetails} className="leads-sort" onToggle={(event) => { if (event.currentTarget.open) { setDraftSort(sort); setSortError(""); } }} onKeyDown={(event) => { if (event.key === "Escape") event.currentTarget.open = false; }}>
             <summary className="button secondary"><ArrowDownUp size={16} aria-hidden="true" /> Organizar leads{sort.length > 0 && ` (${sort.length})`}</summary>
             <div className="leads-sort-popover">
               <strong>Ordenar dentro de cada coluna</strong>
-              <p>Escolha uma opção de nota e uma de data. A primeira selecionada tem prioridade; a segunda desempata. A data é a de criação do lead.</p>
+              <p>Escolha uma opção de nota e uma de data. Com as duas, os leads são agrupados pelo dia de criação e ordenados pela nota dentro de cada dia (horário de Brasília).</p>
               {sortOptions.map((option) => {
-                const index = sort.indexOf(option.value);
+                const index = draftSort.indexOf(option.value);
                 return <label key={option.value} className="leads-sort-option">
                   <input type="checkbox" checked={index >= 0} onChange={() => toggleSort(option)} />
                   <span>{option.label}</span>
-                  {index >= 0 && <span className="leads-sort-order">{index + 1}º</span>}
                 </label>;
               })}
-              {sort.length > 0 && <button type="button" className="leads-sort-clear" onClick={() => setSort([])}>Limpar ordenação</button>}
+              {sortError && <p className="auth-error" role="alert">{sortError}</p>}
+              <div className="leads-sort-actions">
+                <button type="button" className="leads-sort-clear" onClick={() => setDraftSort([])}>Limpar seleção</button>
+                <button type="button" className="button" onClick={applySort}>OK</button>
+              </div>
             </div>
           </details>
         </div>

@@ -17,7 +17,7 @@ describe("colunas de leads por nota da IA", () => {
   describe("ordenação dos leads", () => {
     const leads = [
       { id: "older-high", status: "new", aiScore: 65, createdAt: "2026-01-01 10:00:00" },
-      { id: "newer-low", status: "hot", aiScore: 45, createdAt: "2026-01-02 10:00:00" },
+      { id: "newer-low", status: "hot", aiScore: 45, createdAt: "2026-01-02 14:00:00" },
       { id: "newer-high", status: "new", aiScore: 65, createdAt: "2026-01-02 10:00:00" },
       { id: "unscored", status: "new", aiScore: null, createdAt: "2026-01-03 10:00:00" },
     ]
@@ -28,10 +28,21 @@ describe("colunas de leads por nota da IA", () => {
       expect(ids(sortLeads(leads, ["score-asc"]))).toEqual(["newer-low", "older-high", "newer-high", "unscored"])
     })
 
-    it("combina os critérios na ordem selecionada", () => {
+    it("agrupa por dia e ordena pela nota em cada dia, independentemente da ordem escolhida", () => {
       expect(ids(sortLeads(leads, ["newest", "score-desc"]))).toEqual(["unscored", "newer-high", "newer-low", "older-high"])
-      expect(ids(sortLeads(leads, ["score-desc", "newest"]))).toEqual(["newer-high", "older-high", "newer-low", "unscored"])
+      expect(ids(sortLeads(leads, ["score-desc", "newest"]))).toEqual(["unscored", "newer-high", "newer-low", "older-high"])
       expect(ids(sortLeads(leads, ["oldest", "score-asc"]))).toEqual(["older-high", "newer-low", "newer-high", "unscored"])
+      expect(ids(sortLeads(leads, ["newest"]))).toEqual(["unscored", "newer-low", "newer-high", "older-high"])
+    })
+
+    it("agrupa pelo dia em Brasília e usa o horário para desempatar notas iguais", () => {
+      const boundary = [
+        { id: "prior", status: "new", aiScore: 60, createdAt: "2026-01-02T02:59:00Z" },
+        { id: "first", status: "new", aiScore: 60, createdAt: "2026-01-02T03:00:00Z" },
+        { id: "last", status: "new", aiScore: 60, createdAt: "2026-01-02T23:00:00Z" },
+        { id: "no-date", status: "new", aiScore: 99, createdAt: "invalid" },
+      ]
+      expect(ids(sortLeads(boundary, ["score-desc", "newest"]))).toEqual(["last", "first", "prior", "no-date"])
     })
 
     it("mantém a ordem original por status e nota quando não há seleção", () => {
