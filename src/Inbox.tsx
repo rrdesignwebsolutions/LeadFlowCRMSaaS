@@ -237,6 +237,8 @@ export default function Inbox({
   const [members, setMembers] = useState<Member[]>([])
   const [assigning, setAssigning] = useState(false)
   const [assignmentNotice, setAssignmentNotice] = useState("")
+  const [clearingRequests, setClearingRequests] = useState(false)
+  const [requestsNotice, setRequestsNotice] = useState("")
   const [contextMenu, setContextMenu] = useState<{
     kind: "conversation" | "message"
     id: string
@@ -384,8 +386,25 @@ export default function Inbox({
     try {
       await api(`/api/conversations/${id}/human-request`, { method: "DELETE" })
       await loadList()
+      onRead()
     } catch (e) {
       setError(errorMessage(e))
+    }
+  }
+
+  async function clearAllHumanRequests() {
+    setClearingRequests(true)
+    setError("")
+    setRequestsNotice("")
+    try {
+      const { cleared } = await api<{ cleared: number }>("/api/conversations/human-requests", { method: "DELETE" })
+      await loadList()
+      onRead()
+      setRequestsNotice(cleared === 0 ? "Nenhum aviso para remover." : `${cleared} ${cleared === 1 ? "aviso removido" : "avisos removidos"}.`)
+    } catch (e) {
+      setError(errorMessage(e))
+    } finally {
+      setClearingRequests(false)
     }
   }
 
@@ -538,7 +557,7 @@ export default function Inbox({
       if (initialConversation && activeId === initialConversation.id && !conversations.some((item) => item.id === initialConversation.id)) {
         const target = (await api<{ results: Conversation[] }>(`/api/conversations?conversationId=${encodeURIComponent(initialConversation.id)}`)).results
           .find((item) => item.id === initialConversation.id)
-        if (target) conversations.unshift(target)
+        if (target) conversations.push(target)
         else {
           initialConversationPending.current = false
           setActiveId((current) => current === initialConversation.id ? null : current)
@@ -802,6 +821,10 @@ export default function Inbox({
             Não lidas{unreadConversations > 0 ? ` ${unreadConversations}` : ""}
           </button>
         </div>
+        <button type="button" className="inbox-clear-requests" onClick={() => void clearAllHumanRequests()} disabled={clearingRequests} title="Remove os avisos de todas as conversas, sem alterar o atendimento">
+          {clearingRequests ? "Removendo avisos..." : "Remover todos os avisos da equipe"}
+        </button>
+        {requestsNotice && <p className="inbox-requests-notice" role="status">{requestsNotice}</p>}
         {error && !active && (
           <p className="inbox-error" role="alert">
             {error}
@@ -1533,7 +1556,7 @@ export default function Inbox({
                 role="menuitem"
                 onClick={() => void clearHumanRequest(contextMenu.id)}
               >
-                Remover “Quer falar com vendedor”
+                Remover aviso “Precisa da equipe”
               </button>
             )}
           {isAdmin && (

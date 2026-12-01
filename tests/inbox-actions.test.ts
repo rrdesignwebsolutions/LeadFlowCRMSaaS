@@ -78,8 +78,8 @@ describe("ações da caixa de entrada", () => {
         INSERT INTO contacts(id,organization_id,phone_e164)
         SELECT 'bulk-contact-'||i,'org','9'||i FROM n;
       WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<201)
-        INSERT INTO conversations(id,organization_id,contact_id,integration_id,priority)
-        SELECT 'bulk-conversation-'||i,'org','bulk-contact-'||i,'integration',1 FROM n;
+        INSERT INTO conversations(id,organization_id,contact_id,integration_id,priority,last_message_at)
+        SELECT 'bulk-conversation-'||i,'org','bulk-contact-'||i,'integration',1,'2022-01-01 00:00:00' FROM n;
     `)
     const all = await (await call("/api/conversations", "GET"))!.json()
     expect(all.results).toHaveLength(200)
@@ -97,6 +97,21 @@ describe("ações da caixa de entrada", () => {
     expect((await call("/api/conversations?leadId=", "GET"))?.status).toBe(400)
     expect((await call("/api/conversations?conversationId=", "GET"))?.status).toBe(400)
     expect((await call("/api/conversations?leadId=lead&conversationId=conv", "GET"))?.status).toBe(400)
+    db.close()
+  })
+
+  it("ordena as conversas pela última mensagem, sem privilegiar avisos, prioridade ou status", async () => {
+    const { db, call } = setup()
+    db.exec(`
+      UPDATE conversations SET last_message_at='2026-01-01T10:00:00.000Z',priority=1,human_requested_at=CURRENT_TIMESTAMP;
+      UPDATE leads SET status='hot';
+      INSERT INTO contacts(id,organization_id,phone_e164) VALUES('new-contact','org','15551234568'),('mid-contact','org','15551234569');
+      INSERT INTO conversations(id,organization_id,contact_id,integration_id,last_message_at) VALUES
+        ('new','org','new-contact','integration','2026-01-01 12:00:00'),
+        ('mid','org','mid-contact','integration','2026-01-01T11:00:00.000Z');
+    `)
+    const result = await (await call("/api/conversations", "GET"))!.json()
+    expect(result.results.map((item: { id: string }) => item.id)).toEqual(["new", "mid", "conv"])
     db.close()
   })
 
@@ -337,7 +352,7 @@ describe("ações da caixa de entrada", () => {
     db.close()
   })
 
-  it("mantém pedidos de vendedor e leads quentes no topo, ordenando o restante por atividade", async () => {
+  it("mantém os avisos e status sem alterar a ordem por atividade", async () => {
     const { db, call } = setup()
     db.exec(`
       INSERT INTO contacts(id,organization_id,phone_e164) VALUES('new-contact','org','15559876543');
@@ -360,9 +375,9 @@ describe("ações da caixa de entrada", () => {
 
     expect(await response?.json()).toMatchObject({
       results: [
+        { id: "new-conv" },
         { id: "conv", humanRequestedAt: "2026-11-18T14:00:00.000Z" },
         { id: "hot-conv", leadStatus: "hot" },
-        { id: "new-conv" },
         { id: "old-conv" },
       ],
     })
@@ -540,6 +555,30 @@ describe("ações da caixa de entrada", () => {
     })
     expect((await call("/api/conversations/conv/human-request", "DELETE", "agent", "other"))?.status).toBe(404)
     expect((await call("/api/conversations/conv/human-request", "DELETE", "agent"))?.status).toBe(200)
+    db.close()
+  })
+
+  it("remove todos os avisos da empresa, inclusive fora da lista, sem alterar o atendimento ou outras empresas", async () => {
+    const { db, call } = setup()
+    db.exec(`
+      INSERT INTO organizations(id,name,slug) VALUES('other','Outra','outra');
+      INSERT INTO contacts(id,organization_id,phone_e164) VALUES('other-contact','other','15550000000');
+      INSERT INTO integrations(id,organization_id,provider) VALUES('other-integration','other','meta_whatsapp');
+      INSERT INTO conversations(id,organization_id,contact_id,integration_id,human_requested_at) VALUES('other-conv','other','other-contact','other-integration',CURRENT_TIMESTAMP);
+      UPDATE conversations SET human_requested_at=CURRENT_TIMESTAMP,assigned_to='user',assignment_revision=3,ai_state='HUMANO',priority=1,unread_count=2 WHERE id='conv';
+      WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<205)
+        INSERT INTO contacts(id,organization_id,phone_e164) SELECT 'contact-'||i,'org','9'||i FROM n;
+      WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<205)
+        INSERT INTO conversations(id,organization_id,contact_id,integration_id,human_requested_at)
+        SELECT 'conversation-'||i,'org','contact-'||i,'integration',CURRENT_TIMESTAMP FROM n;
+    `)
+    const response = await call("/api/conversations/human-requests", "DELETE", "agent")
+    expect(await response?.json()).toEqual({ ok: true, cleared: 206 })
+    expect(db.prepare("SELECT COUNT(*) count FROM conversations WHERE organization_id='org' AND human_requested_at IS NOT NULL").get()).toMatchObject({ count: 0 })
+    expect(db.prepare("SELECT human_requested_at,assigned_to,assignment_revision,ai_state,priority,unread_count FROM conversations WHERE id='conv'").get())
+      .toMatchObject({ human_requested_at: null, assigned_to: "user", assignment_revision: 3, ai_state: "HUMANO", priority: 1, unread_count: 2 })
+    expect(db.prepare("SELECT human_requested_at FROM conversations WHERE id='other-conv'").get()).toMatchObject({ human_requested_at: expect.any(String) })
+    expect(await (await call("/api/conversations/human-requests", "DELETE", "agent"))?.json()).toEqual({ ok: true, cleared: 0 })
     db.close()
   })
 

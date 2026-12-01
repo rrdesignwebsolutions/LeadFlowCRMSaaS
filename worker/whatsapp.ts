@@ -4484,6 +4484,13 @@ export async function whatsappRoutes(
     ).bind(org).all())
   }
 
+  if (path === "/api/conversations/human-requests" && request.method === "DELETE") {
+    const result = await env.DB.prepare(
+      "UPDATE conversations SET human_requested_at=NULL,updated_at=CURRENT_TIMESTAMP WHERE organization_id=? AND human_requested_at IS NOT NULL",
+    ).bind(org).run()
+    return json({ ok: true, cleared: result.meta.changes })
+  }
+
   if (path === "/api/conversations" && request.method === "GET") {
     const leadId = url.searchParams.get("leadId")
     const conversationId = url.searchParams.get("conversationId")
@@ -4501,9 +4508,7 @@ export async function whatsappRoutes(
       FROM conversations c JOIN contacts ct ON ct.id=c.contact_id AND ct.organization_id=c.organization_id
       LEFT JOIN leads l ON l.contact_id=ct.id AND l.organization_id=c.organization_id
       WHERE c.organization_id=? ${leadId !== null ? "AND l.id=?" : conversationId !== null ? "AND c.id=?" : ""} ORDER BY
-        ${!filtered
-          ? "c.priority DESC, (c.human_requested_at IS NOT NULL) DESC, (leadStatus='hot') DESC, c.last_message_at DESC"
-          : "c.last_message_at DESC, c.updated_at DESC, c.id DESC"}
+        julianday(c.last_message_at) DESC, ${filtered ? "c.updated_at DESC, " : ""}c.id DESC
       LIMIT ${filtered ? 1 : 200}`)
 
         .bind(...(filtered ? [org, leadId ?? conversationId] : [org]))

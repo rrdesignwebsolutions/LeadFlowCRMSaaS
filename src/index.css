@@ -523,6 +523,11 @@ h3 { font: 700 14px var(--font-display); }
 .inbox-filters button { padding: 6px 12px; border: 0; border-radius: 18px; color: #66746d; background: #f0f2f1; font-size: 12px; }
 .inbox-filters button.selected { color: #08784b; background: #e1f4e8; }
 .inbox-filters button:focus-visible { outline: 2px solid #16885a; outline-offset: 2px; }
+.inbox-clear-requests { align-self: flex-start; margin: -4px 16px 12px; color: #526b5c; font-size: 11px; font-weight: 600; text-align: left; }
+.inbox-clear-requests:hover { color: #08784b; text-decoration: underline; }
+.inbox-clear-requests:focus-visible { outline: 2px solid #16885a; outline-offset: 3px; border-radius: 3px; }
+.inbox-clear-requests:disabled { opacity: .6; cursor: wait; }
+.inbox-requests-notice { margin: -4px 16px 10px; color: #526b5c; font-size: 11px; }
 .inbox-conversation { gap: 13px; min-height: 72px; padding: 10px 16px; border-top: 0; }
 .inbox-conversation:hover { background: #f5f6f6; }
 .inbox-conversation.selected { background: #ebeeec; }
