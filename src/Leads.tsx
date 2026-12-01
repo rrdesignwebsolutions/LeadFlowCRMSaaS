@@ -1,6 +1,7 @@
 import { useMemo, useRef, useState, type ChangeEvent, type FormEvent } from "react";
-import { Plus, Search, Upload, X } from "lucide-react";
+import { ArrowDownUp, CalendarClock, ChevronRight, CircleHelp, Flame, MessageCircle, Phone, Plus, Search, Snowflake, Sun, Upload, X } from "lucide-react";
 import { api, editableStatuses, errorMessage, money, statusLabels, toLocalInput, type Lead } from "./api";
+import type { Conversation } from "./Inbox";
 
 function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: React.ReactNode }) {
   return (
@@ -45,7 +46,7 @@ function NewLead({ onClose, onSaved }: { onClose: () => void; onSaved: () => voi
   );
 }
 
-function LeadDetail({ lead, onClose, onSaved }: { lead: Lead; onClose: () => void; onSaved: () => void }) {
+function LeadDetail({ lead, onClose, onSaved, onOpenConversation, openingConversation, conversationError }: { lead: Lead; onClose: () => void; onSaved: () => void; onOpenConversation: () => void; openingConversation: boolean; conversationError: string }) {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [selling, setSelling] = useState(false);
@@ -85,6 +86,10 @@ function LeadDetail({ lead, onClose, onSaved }: { lead: Lead; onClose: () => voi
   return (
     <Modal title={lead.name ?? lead.phone} onClose={onClose}>
       <p className="muted">{lead.phone}{lead.email ? ` · ${lead.email}` : ""}</p>
+      {!selling && <div className="lead-detail-conversation">
+        <button type="button" className="button secondary" onClick={onOpenConversation} disabled={openingConversation}><MessageCircle size={16} /> {openingConversation ? "Buscando conversa..." : "Abrir conversa"}</button>
+        {conversationError && <p className="auth-error" role="alert">{conversationError}</p>}
+      </div>}
       {selling ? (
         <form className="form" onSubmit={sell}>
           <label>Valor da venda (R$)<input name="amount" required inputMode="decimal" placeholder="1500,00" autoFocus /></label>
@@ -116,23 +121,87 @@ function LeadDetail({ lead, onClose, onSaved }: { lead: Lead; onClose: () => voi
   );
 }
 
+export function scoreCategory(score: number | null): "hot" | "warm" | "cold" | "unscored" {
+  if (score === null) return "unscored";
+  return score >= 70 ? "hot" : score >= 40 ? "warm" : "cold";
+}
+
+const scoreColumns = [
+  { key: "hot", label: "Quentes", range: "Nota 70 a 100", icon: Flame },
+  { key: "warm", label: "Mornos", range: "Nota 40 a 69", icon: Sun },
+  { key: "cold", label: "Frios", range: "Nota abaixo de 40", icon: Snowflake },
+  { key: "unscored", label: "Sem nota", range: "Aguardando avaliação", icon: CircleHelp },
+] as const;
+
+type SortOption = "score-desc" | "score-asc" | "newest" | "oldest";
+const sortOptions: { value: SortOption; label: string; group: "score" | "date" }[] = [
+  { value: "score-desc", label: "Nota maior para menor", group: "score" },
+  { value: "score-asc", label: "Nota menor para maior", group: "score" },
+  { value: "newest", label: "Mais recentes", group: "date" },
+  { value: "oldest", label: "Mais antigos", group: "date" },
+];
+const priority: Record<string, number> = { hot: 0, negotiating: 1, qualified: 2, follow_up: 3, financial_pending: 4, in_service: 5, new: 6, not_contacted: 7, cold: 8, sold: 9, lost: 10 };
+
+export function sortLeads<T extends Pick<Lead, "status" | "aiScore" | "createdAt">>(leads: T[], options: SortOption[]): T[] {
+  const date = (value: string) => {
+    const iso = value.includes(" ") ? `${value.replace(" ", "T")}Z` : value;
+    const timestamp = Date.parse(iso);
+    return Number.isNaN(timestamp) ? null : timestamp;
+  };
+  return [...leads].sort((a, b) => {
+    if (!options.length) return (priority[a.status] ?? 9) - (priority[b.status] ?? 9) || (b.aiScore ?? -1) - (a.aiScore ?? -1);
+    for (const option of options) {
+      const byScore = option === "score-desc" || option === "score-asc";
+      const left = byScore ? a.aiScore : date(a.createdAt);
+      const right = byScore ? b.aiScore : date(b.createdAt);
+      if (left === null || right === null) {
+        if (left !== right) return left === null ? 1 : -1;
+      } else {
+        const difference = left - right;
+        if (difference) return option === "score-desc" || option === "newest" ? -difference : difference;
+      }
+    }
+    return 0;
+  });
+}
+
 function ScoreBadge({ score }: { score: number | null }) {
   if (score === null) return <>—</>;
-  const [label, tone] = score >= 70 ? ["Quente", "hot"] : score >= 40 ? ["Morno", "warm"] : ["Frio", "cold"];
+  const tone = scoreCategory(score);
+  const label = tone === "hot" ? "Quente" : tone === "warm" ? "Morno" : "Frio";
   return <span className={`score-badge ${tone}`} title="Probabilidade de compra estimada pela IA (0 a 100)">{score} · {label}</span>;
 }
 
-export default function Leads({ leads, loadError, onChanged, canImport }: { leads: Lead[]; loadError: string; onChanged: () => void; canImport: boolean }) {
+export default function Leads({ leads, loadError, onChanged, canImport, onOpenConversation }: { leads: Lead[]; loadError: string; onChanged: () => void; canImport: boolean; onOpenConversation: (conversation: Conversation) => void }) {
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState("all");
-  const priority: Record<string, number> = { hot: 0, negotiating: 1, qualified: 2, follow_up: 3, financial_pending: 4, in_service: 5, new: 6, not_contacted: 7, cold: 8, sold: 9, lost: 10 };
+  const [sort, setSort] = useState<SortOption[]>([]);
   const [creating, setCreating] = useState(false);
   const [openId, setOpenId] = useState<string | null>(null);
   const [importing, setImporting] = useState(false);
   const [importMessage, setImportMessage] = useState("");
   const [importError, setImportError] = useState("");
+  const [openingId, setOpeningId] = useState<string | null>(null);
+  const [conversationError, setConversationError] = useState<{ leadId: string; message: string } | null>(null);
   const importInput = useRef<HTMLInputElement>(null);
   const open = leads.find((l) => l.id === openId) ?? null;
+
+  async function openConversation(lead: Lead) {
+    setOpeningId(lead.id);
+    setConversationError(null);
+    try {
+      const { results } = await api<{ results: Conversation[] }>(`/api/conversations?leadId=${encodeURIComponent(lead.id)}`);
+      if (!results[0]) {
+        setConversationError({ leadId: lead.id, message: "Nenhuma conversa de WhatsApp encontrada para este lead." });
+        return;
+      }
+      onOpenConversation(results[0]);
+    } catch (e) {
+      setConversationError({ leadId: lead.id, message: errorMessage(e) });
+    } finally {
+      setOpeningId(null);
+    }
+  }
 
   async function importCsv(event: ChangeEvent<HTMLInputElement>) {
     const input = event.currentTarget;
@@ -211,10 +280,18 @@ export default function Leads({ leads, loadError, onChanged, canImport }: { lead
 
   const visible = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return leads.filter((l) => (filter === "all" || l.status === filter)
-      && (!q || `${l.name ?? ""} ${l.phone} ${l.email ?? ""} ${l.productInterest ?? ""}`.toLowerCase().includes(q)))
-      .sort((a, b) => (priority[a.status] ?? 9) - (priority[b.status] ?? 9) || (b.aiScore ?? -1) - (a.aiScore ?? -1));
-  }, [leads, query, filter]);
+    return sortLeads(leads.filter((l) => (filter === "all" || l.status === filter)
+      && (!q || `${l.name ?? ""} ${l.phone} ${l.email ?? ""} ${l.productInterest ?? ""}`.toLowerCase().includes(q))), sort);
+  }, [leads, query, filter, sort]);
+
+  function toggleSort(option: typeof sortOptions[number]) {
+    setSort((current) => {
+      if (current.includes(option.value)) return current.filter((value) => value !== option.value);
+      const sameGroup = current.findIndex((value) => sortOptions.find((item) => item.value === value)?.group === option.group);
+      if (sameGroup < 0) return [...current, option.value];
+      return current.map((value, index) => index === sameGroup ? option.value : value);
+    });
+  }
 
   return (
     <>
@@ -230,33 +307,83 @@ export default function Leads({ leads, loadError, onChanged, canImport }: { lead
       </div>
       {importMessage && <p className="muted" role="status">{importMessage}</p>}
       {importError && <p className="auth-error" role="alert">{importError}</p>}
-      <section className="panel">
+      <section className="panel leads-board-panel">
         <div className="toolbar">
           <div className="search small"><Search size={16} /><input placeholder="Buscar por nome, telefone ou interesse" value={query} onChange={(e) => setQuery(e.target.value)} aria-label="Buscar leads" /></div>
           <select value={filter} onChange={(e) => setFilter(e.target.value)} aria-label="Filtrar por status">
             <option value="all">Todos os status</option>
             {Object.entries(statusLabels).map(([v, l]) => <option key={v} value={v}>{l}</option>)}
           </select>
+          <details className="leads-sort" onKeyDown={(event) => { if (event.key === "Escape") event.currentTarget.open = false; }}>
+            <summary className="button secondary"><ArrowDownUp size={16} aria-hidden="true" /> Organizar leads{sort.length > 0 && ` (${sort.length})`}</summary>
+            <div className="leads-sort-popover">
+              <strong>Ordenar dentro de cada coluna</strong>
+              <p>Escolha uma opção de nota e uma de data. A primeira selecionada tem prioridade; a segunda desempata. A data é a de criação do lead.</p>
+              {sortOptions.map((option) => {
+                const index = sort.indexOf(option.value);
+                return <label key={option.value} className="leads-sort-option">
+                  <input type="checkbox" checked={index >= 0} onChange={() => toggleSort(option)} />
+                  <span>{option.label}</span>
+                  {index >= 0 && <span className="leads-sort-order">{index + 1}º</span>}
+                </label>;
+              })}
+              {sort.length > 0 && <button type="button" className="leads-sort-clear" onClick={() => setSort([])}>Limpar ordenação</button>}
+            </div>
+          </details>
         </div>
         {loadError && <p className="auth-error" role="alert">{loadError}</p>}
-        {visible.length ? (
-          <div className="table-wrap"><table className="leads-table">
-            <thead><tr><th>Contato</th><th>Telefone</th><th>Interesse</th><th>Nota IA</th><th>Status</th><th>Follow-up</th></tr></thead>
-            <tbody>{visible.map((l) => (
-              <tr key={l.id} className="clickable" tabIndex={0} onClick={() => setOpenId(l.id)} onKeyDown={(e) => e.key === "Enter" && setOpenId(l.id)}>
-                <td>{l.name ?? "Sem nome"}</td><td>{l.phone}</td><td>{l.productInterest ?? "—"}</td>
-                <td><ScoreBadge score={l.aiScore} /></td>
-                <td><span className={`badge ${l.status}`}>{statusLabels[l.status] ?? l.status}</span></td>
-                <td>{l.followUpAt ? new Date(l.followUpAt).toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" }) : "—"}</td>
-              </tr>
-            ))}</tbody>
-          </table></div>
-        ) : (
-          <p className="empty-text">{leads.length ? "Nenhum lead encontrado com esses filtros." : "Você ainda não tem leads. Clique em “Novo lead” para cadastrar o primeiro."}</p>
-        )}
+        <div className="leads-board-intro">
+          <div>
+            <h2>Qualificação por IA</h2>
+            <p>Organizado pela nota da IA. O status comercial pode ser consultado nos detalhes.</p>
+          </div>
+          <span>{visible.length} {visible.length === 1 ? "lead exibido" : "leads exibidos"}</span>
+        </div>
+        {!visible.length && <p className="leads-board-notice">{leads.length ? "Nenhum lead encontrado com esses filtros." : "Você ainda não tem leads. Clique em “Novo lead” para cadastrar o primeiro."}</p>}
+        <p className="leads-board-scroll-hint">Deslize para o lado para ver todas as colunas</p>
+        <div className="leads-board-scroll" role="region" aria-label="Colunas de leads por nota da IA" tabIndex={0}>
+          <div className="leads-board">
+            {scoreColumns.map(({ key, label, range, icon: Icon }) => {
+              const columnLeads = visible.filter((lead) => scoreCategory(lead.aiScore) === key);
+              return (
+                <section key={key} className={`leads-column ${key}`} aria-labelledby={`leads-column-${key}`}>
+                  <div className="leads-column-header">
+                    <div className="leads-column-title">
+                      <span className="leads-column-icon"><Icon size={16} aria-hidden="true" /></span>
+                      <div><h3 id={`leads-column-${key}`}>{label}</h3><p>{range}</p></div>
+                    </div>
+                    <span className="leads-column-count" aria-label={`${columnLeads.length} ${columnLeads.length === 1 ? "lead" : "leads"}`}>{columnLeads.length}</span>
+                  </div>
+                  <div className="leads-column-cards">
+                    {columnLeads.length ? columnLeads.map((lead) => (
+                      <div key={lead.id} className="lead-board-card">
+                        <button type="button" className="lead-card-details" onClick={() => { setConversationError(null); setOpenId(lead.id); }} aria-label={`Abrir lead ${lead.name || lead.phone}`}>
+                        <div className="lead-card-top">
+                          <span className="lead-card-avatar" aria-hidden="true">{Array.from((lead.name || "?").trim())[0]?.toLocaleUpperCase() || "?"}</span>
+                          <span className="lead-card-person"><strong>{lead.name || "Sem nome"}</strong><span><Phone size={12} aria-hidden="true" />{lead.phone}</span></span>
+                          <ChevronRight className="lead-card-arrow" size={16} aria-hidden="true" />
+                        </div>
+                        <div className="lead-card-interest"><span>INTERESSE</span><p>{lead.productInterest || "Interesse não informado"}</p></div>
+                        <div className="lead-card-tags">
+                          {lead.aiScore !== null && <ScoreBadge score={lead.aiScore} />}
+                        </div>
+                        {lead.followUpAt && <div className="lead-card-followup"><CalendarClock size={13} aria-hidden="true" /> Follow-up: {new Date(lead.followUpAt).toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" })}</div>}
+                        </button>
+                        <button type="button" className="lead-card-chat" onClick={() => void openConversation(lead)} disabled={openingId !== null} aria-label={`Abrir conversa de ${lead.name || lead.phone}`}>
+                          <MessageCircle size={14} aria-hidden="true" /> {openingId === lead.id ? "Buscando..." : "Abrir conversa"}
+                        </button>
+                        {conversationError?.leadId === lead.id && !open && <p className="lead-card-error" role="alert">{conversationError.message}</p>}
+                      </div>
+                    )) : <p className="leads-column-empty">Nenhum lead nesta faixa</p>}
+                  </div>
+                </section>
+              );
+            })}
+          </div>
+        </div>
       </section>
       {creating && <NewLead onClose={() => setCreating(false)} onSaved={onChanged} />}
-      {open && <LeadDetail lead={open} onClose={() => setOpenId(null)} onSaved={onChanged} />}
+      {open && <LeadDetail lead={open} onClose={() => setOpenId(null)} onSaved={onChanged} onOpenConversation={() => void openConversation(open)} openingConversation={openingId !== null} conversationError={conversationError?.leadId === open.id ? conversationError.message : ""} />}
     </>
   );
 }

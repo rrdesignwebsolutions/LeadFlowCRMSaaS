@@ -1089,7 +1089,7 @@ async function api(
   if (url.pathname === "/api/leads" && request.method === "GET") {
     return json(
       await env.DB.prepare(`SELECT l.id,${effectiveLeadStatus("l")} status,l.product_interest productInterest,l.notes,l.next_action nextAction,l.follow_up_at followUpAt,
-      l.loss_reason lossReason,l.ai_score aiScore,l.ai_summary aiSummary,l.updated_at updatedAt,c.name,c.phone_e164 phone,c.email,
+      l.loss_reason lossReason,l.ai_score aiScore,l.ai_summary aiSummary,l.created_at createdAt,l.updated_at updatedAt,c.name,c.phone_e164 phone,c.email,
       (SELECT amount_cents FROM sales s WHERE s.lead_id=l.id AND s.organization_id=l.organization_id ORDER BY s.created_at DESC LIMIT 1) saleCents
       FROM leads l JOIN contacts c ON c.id=l.contact_id AND c.organization_id=l.organization_id
       WHERE l.organization_id=? ORDER BY l.updated_at DESC LIMIT 500`)

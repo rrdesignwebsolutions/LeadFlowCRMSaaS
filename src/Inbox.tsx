@@ -68,7 +68,7 @@ type CatalogItem = {
   images: Array<{ id: string; isPrimary: boolean }>
 }
 
-type Conversation = {
+export type Conversation = {
   id: string
 
   unread: number
@@ -203,17 +203,19 @@ export default function Inbox({
   onExit,
   isAdmin,
   branding,
+  initialConversation = null,
 }: {
   connected: boolean
   isAdmin: boolean
   branding: Branding | null
+  initialConversation?: Conversation | null
 
   onRead: () => void
   onExit: () => void
 }) {
-  const [list, setList] = useState<Conversation[]>([])
+  const [list, setList] = useState<Conversation[]>(initialConversation ? [initialConversation] : [])
 
-  const [activeId, setActiveId] = useState<string | null>(null)
+  const [activeId, setActiveId] = useState<string | null>(initialConversation?.id ?? null)
 
   const [thread, setThread] = useState<Thread | null>(null)
 
@@ -365,6 +367,7 @@ export default function Inbox({
     try {
       await api(`/api/conversations/${id}/unread`, { method: "POST" })
       if (activeId === id) {
+        initialConversationPending.current = false
         setActiveId(null)
         setThread(null)
       }
@@ -424,6 +427,7 @@ export default function Inbox({
         { method: "DELETE" },
       )
       if (kind === "conversation" && activeId === id) {
+        initialConversationPending.current = false
         setActiveId(null)
         setThread(null)
       } else if (activeId) await loadThread(activeId)
@@ -530,13 +534,22 @@ export default function Inbox({
 
   const loadList = useCallback(async () => {
     try {
-      setList(
-        (await api<{ results: Conversation[] }>("/api/conversations")).results,
-      )
+      const conversations = (await api<{ results: Conversation[] }>("/api/conversations")).results
+      if (initialConversation && activeId === initialConversation.id && !conversations.some((item) => item.id === initialConversation.id)) {
+        const target = (await api<{ results: Conversation[] }>(`/api/conversations?conversationId=${encodeURIComponent(initialConversation.id)}`)).results
+          .find((item) => item.id === initialConversation.id)
+        if (target) conversations.unshift(target)
+        else {
+          initialConversationPending.current = false
+          setActiveId((current) => current === initialConversation.id ? null : current)
+          setError("A conversa selecionada não está mais disponível.")
+        }
+      }
+      setList(conversations)
     } catch (e) {
       setError(errorMessage(e))
     }
-  }, [])
+  }, [activeId, initialConversation])
 
   const loadThread = useCallback(async (id: string) => {
     try {
@@ -545,6 +558,27 @@ export default function Inbox({
       setError(errorMessage(e))
     }
   }, [])
+
+  const openedInitialConversation = useRef(false)
+  const initialConversationPending = useRef(true)
+  const onReadRef = useRef(onRead)
+  onReadRef.current = onRead
+  useEffect(() => {
+    if (!initialConversation || openedInitialConversation.current) return
+    openedInitialConversation.current = true
+    void (async () => {
+      try {
+        const initialThread = await api<Thread>(`/api/conversations/${initialConversation.id}/messages`)
+        if (!initialConversationPending.current) return
+        setThread(initialThread)
+        await api(`/api/conversations/${initialConversation.id}/read`, { method: "POST" })
+        void loadList()
+        onReadRef.current()
+      } catch (e) {
+        if (initialConversationPending.current) setError(errorMessage(e))
+      }
+    })()
+  }, [initialConversation, loadList])
 
   function editLead(id: string) {
     setContextMenu(null)
@@ -613,6 +647,7 @@ export default function Inbox({
   }, [thread?.messages.length])
 
   async function open(id: string) {
+    initialConversationPending.current = false
     if (id !== activeId) setFile(null)
     setActiveId(id)
     setQuickOpen(false)
@@ -947,6 +982,7 @@ export default function Inbox({
                 className="inbox-back"
                 aria-label="Voltar para conversas"
                 onClick={() => {
+                  initialConversationPending.current = false
                   setActiveId(null)
 
                   setThread(null)

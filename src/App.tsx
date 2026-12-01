@@ -32,7 +32,7 @@ import AuthScreen from "./AuthScreen"
 import Catalog from "./Catalog"
 import QuickReplies from "./QuickReplies"
 
-import InboxView from "./Inbox"
+import InboxView, { type Conversation } from "./Inbox"
 
 import Leads from "./Leads"
 
@@ -194,6 +194,9 @@ function WorkspaceApp() {
   const [leads, setLeads] = useState<Lead[]>([])
 
   const [loadError, setLoadError] = useState("")
+  const [leadsRefreshError, setLeadsRefreshError] = useState("")
+  const leadsRequest = useRef(0)
+  const leadsRefreshing = useRef(false)
 
   const [branding, setBranding] = useState<Branding | null>(null)
 
@@ -223,6 +226,7 @@ function WorkspaceApp() {
         .then(updateBranding)
         .catch(() => undefined)
 
+      const request = ++leadsRequest.current
       const [m, l] = await Promise.all([
         api<Metrics>("/api/dashboard"),
         api<{ results: Lead[] }>("/api/leads"),
@@ -230,7 +234,10 @@ function WorkspaceApp() {
 
       setMetrics(m)
 
-      setLeads(l.results)
+      if (request === leadsRequest.current) {
+        setLeads(l.results)
+        setLeadsRefreshError("")
+      }
 
       setLoadError("")
     } catch (e) {
@@ -246,6 +253,23 @@ function WorkspaceApp() {
       }
     }
   }, [updateBranding])
+
+  const refreshLeads = useCallback(async () => {
+    if (leadsRefreshing.current) return
+    leadsRefreshing.current = true
+    const request = ++leadsRequest.current
+    try {
+      const result = await api<{ results: Lead[] }>("/api/leads")
+      if (request === leadsRequest.current) {
+        setLeads(result.results)
+        setLeadsRefreshError("")
+      }
+    } catch (e) {
+      if (request === leadsRequest.current) setLeadsRefreshError(errorMessage(e))
+    } finally {
+      leadsRefreshing.current = false
+    }
+  }, [])
 
   useEffect(() => {
     // Retorno do checkout: confirma o pagamento antes de carregar o app (o webhook também faz isso).
@@ -275,6 +299,7 @@ function WorkspaceApp() {
   }, [load])
 
   const logout = async () => {
+    leadsRequest.current++
     await api("/api/auth/logout", { method: "POST" }).catch(() => undefined)
     setMe(null)
     setMetrics(null)
@@ -324,7 +349,9 @@ function WorkspaceApp() {
       metrics={metrics}
       leads={leads}
       loadError={loadError}
+      leadsRefreshError={leadsRefreshError}
       reload={load}
+      refreshLeads={refreshLeads}
       onLogout={logout}
     />
   )
@@ -380,7 +407,9 @@ function Shell({
   metrics,
   leads,
   loadError,
+  leadsRefreshError,
   reload,
+  refreshLeads,
   onLogout,
 }: {
   me: Me
@@ -389,10 +418,13 @@ function Shell({
   metrics: Metrics | null
   leads: Lead[]
   loadError: string
+  leadsRefreshError: string
   reload: () => void
+  refreshLeads: () => Promise<void>
   onLogout: () => void
 }) {
   const [view, setView] = useState<View>(() => readWorkspaceView(me.organizationId))
+  const [inboxTarget, setInboxTarget] = useState<Conversation | null>(null)
 
   const [sidebar, setSidebar] = useState(false)
 
@@ -411,6 +443,7 @@ function Shell({
   const refreshing = useRef(false)
 
   const go = (next: View) => {
+    setInboxTarget(null)
     setView(next)
     saveWorkspaceView(me.organizationId, next)
     setSidebar(false)
@@ -515,6 +548,20 @@ function Shell({
 
     return () => clearInterval(timer)
   }, [refreshWa])
+
+  useEffect(() => {
+    if (view !== "leads") return
+    const refresh = () => {
+      if (!document.hidden) void refreshLeads()
+    }
+    refresh()
+    const timer = setInterval(refresh, 60000)
+    document.addEventListener("visibilitychange", refresh)
+    return () => {
+      clearInterval(timer)
+      document.removeEventListener("visibilitychange", refresh)
+    }
+  }, [view, refreshLeads])
 
   const seatPct = metrics
     ? Math.min(100, (metrics.seats / metrics.seatLimit) * 100)
@@ -837,9 +884,13 @@ function Shell({
           {view === "leads" && (
             <Leads
               leads={leads}
-              loadError={loadError}
+              loadError={loadError || leadsRefreshError}
               onChanged={reload}
               canImport={me.role === "admin" || me.role === "manager"}
+              onOpenConversation={(conversation) => {
+                go("inbox")
+                setInboxTarget(conversation)
+              }}
             />
           )}
           {view === "webchat" && (
@@ -862,6 +913,7 @@ function Shell({
               connected={wa.connected}
               isAdmin={me.role === "admin"}
               branding={branding}
+              initialConversation={inboxTarget}
               onRead={() => void refreshWa()}
               onExit={() => go("overview")}
             />

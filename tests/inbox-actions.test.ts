@@ -65,6 +65,41 @@ function setup() {
 }
 
 describe("ações da caixa de entrada", () => {
+  it("localiza a conversa mais recente de um lead mesmo fora das 200 primeiras, sem cruzar empresas", async () => {
+    const { db, call } = setup()
+    db.exec(`
+      INSERT INTO organizations(id,name,slug) VALUES('other','Outra','outra');
+      INSERT INTO integrations(id,organization_id,provider,status,phone_number_id,external_account_id)
+        VALUES('integration-2','org','meta_whatsapp','connected','98766','12346');
+      UPDATE conversations SET last_message_at='2020-01-01 00:00:00' WHERE id='conv';
+      INSERT INTO conversations(id,organization_id,contact_id,integration_id,last_message_at)
+        VALUES('newer','org','contact','integration-2','2021-01-01 00:00:00');
+      WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<201)
+        INSERT INTO contacts(id,organization_id,phone_e164)
+        SELECT 'bulk-contact-'||i,'org','9'||i FROM n;
+      WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<201)
+        INSERT INTO conversations(id,organization_id,contact_id,integration_id,priority)
+        SELECT 'bulk-conversation-'||i,'org','bulk-contact-'||i,'integration',1 FROM n;
+    `)
+    const all = await (await call("/api/conversations", "GET"))!.json()
+    expect(all.results).toHaveLength(200)
+    expect(all.results.some((item: { id: string }) => item.id === "newer")).toBe(false)
+    const targeted = await (await call("/api/conversations?leadId=lead", "GET"))!.json()
+    expect(targeted.results).toEqual([expect.objectContaining({ id: "newer", leadId: "lead" })])
+    expect(await (await call("/api/conversations?conversationId=conv", "GET"))!.json())
+      .toMatchObject({ results: [{ id: "conv", leadId: "lead" }] })
+    expect(await (await call("/api/conversations?conversationId=conv", "GET", "admin", "other"))!.json())
+      .toMatchObject({ results: [] })
+    expect(await (await call("/api/conversations?leadId=lead", "GET", "admin", "other"))!.json())
+      .toMatchObject({ results: [] })
+    expect(await (await call("/api/conversations?leadId=missing", "GET"))!.json())
+      .toMatchObject({ results: [] })
+    expect((await call("/api/conversations?leadId=", "GET"))?.status).toBe(400)
+    expect((await call("/api/conversations?conversationId=", "GET"))?.status).toBe(400)
+    expect((await call("/api/conversations?leadId=lead&conversationId=conv", "GET"))?.status).toBe(400)
+    db.close()
+  })
+
   it("envia botão de simulação e registra clique real sem pausar IA", async () => {
     const { db, env } = setup()
     env.ENCRYPTION_KEY = btoa("01234567890123456789012345678901")

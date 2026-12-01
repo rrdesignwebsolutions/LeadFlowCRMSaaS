@@ -4485,6 +4485,13 @@ export async function whatsappRoutes(
   }
 
   if (path === "/api/conversations" && request.method === "GET") {
+    const leadId = url.searchParams.get("leadId")
+    const conversationId = url.searchParams.get("conversationId")
+    if ((leadId !== null && (!leadId.trim() || leadId.length > 100)) ||
+        (conversationId !== null && (!conversationId.trim() || conversationId.length > 100)) ||
+        (leadId !== null && conversationId !== null))
+      return json({ error: "Filtro de conversa inválido." }, 400)
+    const filtered = leadId !== null || conversationId !== null
     return json(
       await env.DB.prepare(`SELECT c.id,c.unread_count unread,c.last_message_at lastMessageAt,c.human_requested_at humanRequestedAt,c.priority priority,c.assigned_to assignedTo,c.ai_state aiState,ct.name,ct.phone_e164 phone,
       l.id leadId,${effectiveLeadStatus("l")} leadStatus,l.product_interest productInterest,l.next_action nextAction,
@@ -4493,13 +4500,13 @@ export async function whatsappRoutes(
       (SELECT m.type FROM messages m WHERE m.conversation_id=c.id AND m.organization_id=c.organization_id ORDER BY COALESCE(m.external_created_at,strftime('%Y-%m-%dT%H:%M:%fZ',m.created_at)) DESC,m.rowid DESC LIMIT 1) previewType
       FROM conversations c JOIN contacts ct ON ct.id=c.contact_id AND ct.organization_id=c.organization_id
       LEFT JOIN leads l ON l.contact_id=ct.id AND l.organization_id=c.organization_id
-      WHERE c.organization_id=? ORDER BY
-        c.priority DESC,
-        (c.human_requested_at IS NOT NULL) DESC,
-        (leadStatus='hot') DESC,
-        c.last_message_at DESC LIMIT 200`)
+      WHERE c.organization_id=? ${leadId !== null ? "AND l.id=?" : conversationId !== null ? "AND c.id=?" : ""} ORDER BY
+        ${!filtered
+          ? "c.priority DESC, (c.human_requested_at IS NOT NULL) DESC, (leadStatus='hot') DESC, c.last_message_at DESC"
+          : "c.last_message_at DESC, c.updated_at DESC, c.id DESC"}
+      LIMIT ${filtered ? 1 : 200}`)
 
-        .bind(org)
+        .bind(...(filtered ? [org, leadId ?? conversationId] : [org]))
 
         .all(),
     )
