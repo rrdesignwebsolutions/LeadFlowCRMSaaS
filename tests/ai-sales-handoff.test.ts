@@ -5,6 +5,7 @@ import { sendNotificationEmail } from "../worker/verification"
 import {
   catalogEnabled,
   processPendingCatalogDeliveries,
+  queueProductVideo,
   runCatalogTool,
   sendCatalog,
 } from "../worker/catalog"
@@ -19,6 +20,7 @@ vi.mock("../worker/catalog", () => ({
   catalogEnabled: vi.fn(async () => false),
   catalogTools: [],
   processPendingCatalogDeliveries: vi.fn(async () => {}),
+  queueProductVideo: vi.fn(async () => "queued"),
   runCatalogTool: vi.fn(),
   sendCatalog: vi.fn(async () => ({
     enviadas: 0,
@@ -37,6 +39,8 @@ vi.mock("../worker/verification", () => ({
 type TestDecision = {
   reply: string
   recommendedModel?: string | null
+  videoModel?: string | null
+  videoExplicitRequest?: boolean
   handoff: boolean
   offerSalesperson: boolean
   lead: {
@@ -156,6 +160,23 @@ afterEach(() => {
 })
 
 describe("oferta de vendedor pela IA", () => {
+  it("identifica o modelo pedido e enfileira o vídeo independentemente da foto automática", async () => {
+    vi.mocked(catalogEnabled).mockResolvedValue(true)
+    vi.mocked(queueProductVideo).mockResolvedValue("queued")
+    const { env } = setup(decision({ videoModel: "PIX", videoExplicitRequest: false }))
+    await autoReply(env, "org", "conversation", "latest")
+    expect(queueProductVideo).toHaveBeenCalledWith(env, "org", "conversation", "latest", "PIX", false)
+    expect(runCatalogTool).not.toHaveBeenCalled()
+  })
+
+  it("informa quando o cliente pede um vídeo não cadastrado", async () => {
+    vi.mocked(catalogEnabled).mockResolvedValue(true)
+    vi.mocked(queueProductVideo).mockResolvedValue("unavailable")
+    const { env } = setup(decision({ videoModel: "PIX", videoExplicitRequest: true }))
+    await autoReply(env, "org", "conversation", "latest")
+    expect(vi.mocked(sendText).mock.calls[0]?.[3]).toContain("não tenho um vídeo cadastrado")
+  })
+
   it("envia a foto principal do modelo recomendado para a preferência do cliente", async () => {
     vi.mocked(catalogEnabled).mockResolvedValue(true)
     vi.mocked(runCatalogTool).mockResolvedValueOnce({ modelo: "PIX", enviadas: 1, erro: null })
@@ -195,7 +216,7 @@ describe("oferta de vendedor pela IA", () => {
     expect(runCatalogTool).not.toHaveBeenCalled()
   })
 
-  it("envia a saudação aceita pela API antes de iniciar o catálogo no primeiro contato", async () => {
+  it("enfileira o catálogo após a saudação sem processá-lo na execução do webhook", async () => {
     vi.mocked(catalogEnabled).mockResolvedValue(true)
     const { env, statements, fetchMock } = setup(decision(), 1, {
       catalogStatus: "PENDENTE",
@@ -203,19 +224,6 @@ describe("oferta de vendedor pela IA", () => {
       organization: "Goo Elétricos",
     })
 
-    vi.mocked(processPendingCatalogDeliveries).mockImplementationOnce(
-      async () => {
-        await sendFile(
-          env,
-          { userId: "", organizationId: "org", role: "ai" },
-          "conversation",
-          new File([new Uint8Array([1])], "catalogo.pdf", {
-            type: "application/pdf",
-          }),
-          "Catálogo",
-        )
-      },
-    )
     expect(await autoReply(env, "org", "conversation", "latest")).toBe(true)
 
     const calls = vi.mocked(sendText).mock.calls
@@ -231,10 +239,8 @@ describe("oferta de vendedor pela IA", () => {
     expect(calls).toHaveLength(2)
     expect(calls[1]?.[3]).toBe("Como posso ajudar?")
     expect(fetchMock).toHaveBeenCalledOnce()
-    expect(sendFile).toHaveBeenCalledOnce()
-    expect(sendText.mock.invocationCallOrder[1]).toBeLessThan(
-      sendFile.mock.invocationCallOrder[0]!,
-    )
+    expect(processPendingCatalogDeliveries).not.toHaveBeenCalled()
+    expect(sendFile).not.toHaveBeenCalled()
     expect(statements.some((sql) => sql.includes("ai_state='HUMANO'"))).toBe(false)
   })
 

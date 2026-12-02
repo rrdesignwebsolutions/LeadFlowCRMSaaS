@@ -301,7 +301,7 @@ export const GOO_THEO_WORKFLOW: WorkflowDefinition = {
       customLabel: "Saudação e menu",
       text: "Olá! Sou Theo, assistente virtual da GoO Elétricos. 😊 Como posso ajudar? Escolha uma opção ou escreva sua dúvida.",
       button: "Ver opções",
-      rows: gooChoices.map(({ id, title }) => ({ id, title })),
+      rows: gooChoices.filter(({ id }) => id !== "goo-equipe").map(({ id, title }) => ({ id, title })),
     }, position: { x: 200, y: 460 } },
     { id: "resposta-inicial", type: "action", kind: "reply_with_ai", config: { customLabel: "Theo: responder a primeira mensagem", continueAfterSend: true, skipSimpleGreeting: true }, position: { x: 200, y: 650 } },
     ...gooChoices.map((choice, index): WorkflowNode => ({

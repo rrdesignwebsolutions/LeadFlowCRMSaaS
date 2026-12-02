@@ -65,6 +65,23 @@ function setup() {
 }
 
 describe("ações da caixa de entrada", () => {
+  it("não chama a Meta se a conversa mudar antes de uma retomada", async () => {
+    const { db, env } = setup()
+    env.ENCRYPTION_KEY = btoa("01234567890123456789012345678901")
+    db.prepare("UPDATE integrations SET access_token_enc=? WHERE id='integration'")
+      .run(await encryptToken(env, "test-token"))
+    const fetchMock = vi.fn()
+    vi.stubGlobal("fetch", fetchMock)
+    const response = await sendText(env, { userId: "", organizationId: "org", role: "ai" }, "conv", "Posso ajudar?", {
+      aiReplyKey: "followup-test", beforeSend: async () => false,
+    })
+    expect(response.status).toBe(409)
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(db.prepare("SELECT status,error_code FROM messages WHERE ai_reply_key='followup-test'").get())
+      .toMatchObject({ status: "failed", error_code: "conversation_changed" })
+    db.close()
+  })
+
   it("localiza a conversa mais recente de um lead mesmo fora das 200 primeiras, sem cruzar empresas", async () => {
     const { db, call } = setup()
     db.exec(`

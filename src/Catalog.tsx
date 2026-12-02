@@ -10,6 +10,7 @@ type Product = {
   description: string | null; specs: Spec[]; priceText: string | null; salePriceText: string | null; cardInstallments: string | null; cardInstallmentText: string | null; cardTotalText: string | null; cardInterestType: CardInterestType | null; status: "draft" | "approved" | "rejected";
   authorized: boolean; availability: "unknown" | "in_stock" | "out_of_stock"; availabilityAt: string | null;
   stockConfirmed: boolean; images: Array<{ id: string; isPrimary: boolean }>;
+  video: { id: string } | null;
 };
 
 const statusText = { draft: "Rascunho", approved: "Aprovado", rejected: "Rejeitado" };
@@ -179,12 +180,26 @@ export default function Catalog() {
     input.value = "";
   }
 
+  async function uploadVideo(id: string, event: ChangeEvent<HTMLInputElement>) {
+    const input = event.currentTarget;
+    const file = input.files?.[0];
+    if (!file) return;
+    await run(async () => {
+      const body = new FormData();
+      body.set("file", file);
+      const response = await fetch(`/api/catalog/products/${id}/video`, { method: "POST", body, credentials: "same-origin" });
+      const data = await response.json() as { error?: string };
+      if (!response.ok) throw new Error(data.error ?? "Falha ao enviar o vídeo.");
+    });
+    input.value = "";
+  }
+
   if (!products) return error ? <p className="auth-error" role="alert">{error}</p> : null;
 
   return (
     <>
-      <div className="page-heading"><div><h1>Catálogo</h1><p>A IA só envia fotos e informações de produtos aprovados e autorizados para venda.</p></div></div>
-      {!storageReady && <p className="auth-error" role="alert">O armazenamento de fotos (R2) ainda não está configurado neste ambiente.</p>}
+      <div className="page-heading"><div><h1>Catálogo</h1><p>A IA só envia mídias e informações de produtos aprovados e autorizados para venda.</p></div></div>
+      {!storageReady && <p className="auth-error" role="alert">O armazenamento de fotos e vídeos (R2) ainda não está configurado neste ambiente.</p>}
       {error && <p className="auth-error" role="alert">{error}</p>}
 
       {canEdit && (
@@ -237,6 +252,17 @@ export default function Catalog() {
             {canEdit && storageReady && p.images.length < 10 && (
               <label className="catalog-add-photo"><Upload size={16} /> Fotos<input type="file" accept="image/jpeg,image/png" multiple hidden disabled={busy} onChange={(e) => void upload(p.id, e, 10 - p.images.length)} /></label>
             )}
+          </div>
+
+          <div className="catalog-video">
+            <span>{p.video ? "Vídeo cadastrado" : "Sem vídeo cadastrado"}</span>
+            {p.video && <video controls preload="metadata" src={`/api/catalog/videos/${p.video.id}`} aria-label={`Vídeo de ${p.name}`} />}
+            {canEdit && storageReady && (p.video ? (
+              <button type="button" className="button secondary" disabled={busy} onClick={() => confirm("Excluir o vídeo deste produto?") && void run(() => api(`/api/catalog/videos/${p.video!.id}`, { method: "DELETE" }))}><Trash2 size={14} /> Excluir vídeo</button>
+            ) : (
+              <label className="button secondary"><Upload size={14} /> Adicionar vídeo<input type="file" accept="video/mp4" hidden disabled={busy} onChange={(e) => void uploadVideo(p.id, e)} /></label>
+            ))}
+            <small className="muted">MP4 (H.264/AAC), até 16 MB. A IA envia uma vez por conversa e novamente se o cliente solicitar.</small>
           </div>
 
           {editing === p.id ? (

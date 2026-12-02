@@ -43,6 +43,19 @@ function setup() {
 }
 
 describe("consentimento de processamento de mídia", () => {
+  it("ativa retomadas apenas para novas interações e mantém a data em salvamentos posteriores", async () => {
+    const { db, call } = setup()
+    expect(await (await call("GET"))?.json()).toMatchObject({ settings: { followupEnabled: false } })
+    await call("PUT", { enabled: true, followupEnabled: true })
+    const first = db.prepare("SELECT followup_enabled enabled,followup_enabled_at at FROM ai_settings").get() as { enabled: number; at: string }
+    expect(first).toMatchObject({ enabled: 1, at: expect.any(String) })
+    await call("PUT", { enabled: true })
+    expect(db.prepare("SELECT followup_enabled enabled,followup_enabled_at at FROM ai_settings").get()).toEqual(first)
+    await call("PUT", { enabled: true, followupEnabled: false })
+    expect(db.prepare("SELECT followup_enabled enabled,followup_enabled_at at FROM ai_settings").get()).toEqual({ enabled: 0, at: null })
+    db.close()
+  })
+
   it("ativa fotos de recomendações por empresa e preserva a opção em clientes antigos", async () => {
     const { db, call } = setup()
     expect(await (await call("GET"))?.json()).toMatchObject({

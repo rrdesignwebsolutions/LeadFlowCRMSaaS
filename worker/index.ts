@@ -1,11 +1,13 @@
 /// <reference types="@cloudflare/workers-types" />
 
-import { aiRoutes } from "./ai"
+import { aiRoutes, processPendingReferenceLearning } from "./ai"
+import { processConversationFollowups } from "./followup"
 import { quickReplyRoutes } from "./quick-replies"
 import { effectiveLeadStatus } from "./lead-status"
 import {
   catalogRoutes,
   processPendingCatalogDeliveries,
+  processPendingProductVideos,
   recoverUnqueuedCatalogDeliveries,
 } from "./catalog"
 import { brandingRoutes } from "./branding"
@@ -1683,12 +1685,20 @@ export default {
       (async () => {
         await recoverUnqueuedInboundMessages(env)
         await processPendingWhatsAppJobs(env)
+      })(),
+    )
+    ctx.waitUntil(
+      (async () => {
         await recoverUnqueuedCatalogDeliveries(env)
         await processPendingCatalogDeliveries(env)
       })(),
     )
+    ctx.waitUntil(processPendingProductVideos(env))
+    ctx.waitUntil(processConversationFollowups(env))
     ctx.waitUntil(processPendingWebchatJobs(env))
-    if (new Date(event.scheduledTime).getUTCMinutes() % 5 === 0)
+    if (new Date(event.scheduledTime).getUTCMinutes() % 5 === 0) {
       ctx.waitUntil(syncAllGmailAccounts(env))
+      ctx.waitUntil(processPendingReferenceLearning(env))
+    }
   },
 } satisfies ExportedHandler<Env>

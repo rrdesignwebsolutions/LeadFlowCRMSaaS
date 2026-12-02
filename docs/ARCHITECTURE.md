@@ -23,6 +23,7 @@ flowchart LR
 - **Backend:** Worker sem framework; cookies `HttpOnly`, `Secure`, `SameSite=Lax`.
 - **Banco:** D1/SQLite, migrações versionadas, `organization_id` em todas as entidades privadas.
 - **Assíncrono:** webhook apenas valida e registra eventos idempotentes. Antes de escala de produção, conectar Queue para processamento e retentativas.
+- **Aprendizado da IA:** com ativação explícita, o Worker processa periodicamente mensagens humanas atribuídas ao membro de referência e mantém um perfil comercial por organização. O perfil é recuperado nos próximos atendimentos apenas como orientação de estilo; dados comerciais continuam vindo da base aprovada.
 - **Segredos:** somente bindings/secrets do Worker. Tokens Meta nunca são enviados ao navegador nem armazenados nas tabelas desta versão.
 
 ## Fronteira de segurança multiempresa
@@ -37,6 +38,7 @@ O Worker resolve `user_id`, `organization_id` e papel exclusivamente pela sessã
 4. **Entrada:** Meta chama webhook → HMAC `X-Hub-Signature-256` → resolve mensagens/status por `phone_number_id` e `account_update` por WABA ID → grava evento com chave idempotente → mensagens criam contato/conversa; exclusão ou desautorização do app revoga o token armazenado, e restrições/offboarding sinalizam a integração para revisão.
 5. **Saída:** usuário autenticado → valida organização, integração e janela de atendimento → cria estado `queued` → Graph API → persiste ID/status real. Não marcar entregue antes do webhook.
 6. **Atribuição:** aceitar somente referência CTWA/Lead Ads, UTM capturada, CSV mapeado ou correção manual auditada. Ausência de evidência permanece `unknown`.
+7. **Aprendizado contínuo:** a empresa escolhe um membro ativo como referência (Anderson é sugerido quando há um único membro com esse nome). O perfil analisa atendimentos de WhatsApp e chat do site, diferencia cliente, IA e atendentes usando direção, `is_ai` e `sent_by`, e não atribui mensagens sem autoria ao vendedor. Apenas registros da tabela `sales` contam como vendas confirmadas. O resumo persistido não deve armazenar conversas ou dados pessoais e nunca substitui preços, políticas ou condições aprovadas; o recurso é desligado por padrão e o processamento pela OpenAI pode gerar custos.
 
 ## Páginas
 

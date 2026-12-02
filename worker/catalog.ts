@@ -13,6 +13,8 @@ const uid = () => crypto.randomUUID()
 
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024
 
+const MAX_VIDEO_BYTES = 16 * 1024 * 1024
+
 const MAX_IMAGES_PER_PRODUCT = 10
 
 const CATALOG_JOB_MAX_ATTEMPTS = 5
@@ -285,6 +287,12 @@ export async function catalogRoutes(
         .all<{ id: string; productId: string; isPrimary: number }>()
     ).results
 
+    const videos = (
+      await env.DB.prepare(
+        "SELECT id,product_id productId FROM catalog_videos WHERE organization_id=?",
+      ).bind(org).all<{ id: string; productId: string }>()
+    ).results
+
     return json({
       storageReady: !!env.CATALOG,
 
@@ -298,6 +306,8 @@ export async function catalogRoutes(
         authorized: !!p.authorized,
 
         stockConfirmed: stockConfirmed(p),
+
+        video: videos.find((video) => video.productId === p.id) ?? null,
 
         images: images
 
@@ -333,6 +343,19 @@ export async function catalogRoutes(
 
         "x-content-type-options": "nosniff",
       },
+    })
+  }
+
+  const videoMatch = path.match(/^\/api\/catalog\/videos\/([\w-]+)$/)
+  if (videoMatch && request.method === "GET") {
+    if (!env.CATALOG) return json({ error: "Armazenamento indisponível." }, 503)
+    const video = await env.DB.prepare(
+      "SELECT r2_key key FROM catalog_videos WHERE id=? AND organization_id=?",
+    ).bind(videoMatch[1], org).first<{ key: string }>()
+    const object = video && await env.CATALOG.get(video.key)
+    if (!object) return json({ error: "Vídeo não encontrado." }, 404)
+    return new Response(object.body, {
+      headers: { "content-type": "video/mp4", "cache-control": "private, no-store", "x-content-type-options": "nosniff" },
     })
   }
 
@@ -550,6 +573,10 @@ export async function catalogRoutes(
         .all<{ key: string }>()
     ).results
 
+    const video = await env.DB.prepare(
+      "SELECT r2_key key FROM catalog_videos WHERE product_id=? AND organization_id=?",
+    ).bind(productMatch[1], org).first<{ key: string }>()
+
     const result = await env.DB.prepare(
       "DELETE FROM catalog_products WHERE id=? AND organization_id=?",
     )
@@ -561,9 +588,53 @@ export async function catalogRoutes(
     if (!result.meta.changes)
       return json({ error: "Produto não encontrado." }, 404)
 
-    if (env.CATALOG && keys.length)
-      await env.CATALOG.delete(keys.map((k) => k.key))
+    if (env.CATALOG && (keys.length || video))
+      await env.CATALOG.delete([...keys.map((k) => k.key), ...(video ? [video.key] : [])])
 
+    return json({ ok: true })
+  }
+
+  const videoUpload = path.match(/^\/api\/catalog\/products\/([\w-]+)\/video$/)
+  if (videoUpload && request.method === "POST") {
+    if (!env.CATALOG) return json({ error: "Armazenamento de vídeos indisponível." }, 503)
+    const product = await env.DB.prepare(
+      "SELECT 1 FROM catalog_products WHERE id=? AND organization_id=?",
+    ).bind(videoUpload[1], org).first()
+    if (!product) return json({ error: "Produto não encontrado." }, 404)
+    const existing = await env.DB.prepare(
+      "SELECT id FROM catalog_videos WHERE product_id=? AND organization_id=?",
+    ).bind(videoUpload[1], org).first()
+    if (existing) return json({ error: "Remova o vídeo atual antes de adicionar outro." }, 409)
+    const form = await request.formData().catch(() => null)
+    const file = form?.get("file")
+    if (!(file instanceof File) || !file.size) return json({ error: "Selecione um vídeo." }, 400)
+    if (file.size > MAX_VIDEO_BYTES) return json({ error: "O vídeo deve ter no máximo 16 MB." }, 413)
+    const bytes = new Uint8Array(await file.arrayBuffer())
+    if (file.type !== "video/mp4" || bytes.length < 12 ||
+        String.fromCharCode(...bytes.slice(4, 8)) !== "ftyp")
+      return json({ error: "Use um vídeo MP4 compatível com WhatsApp (H.264 e áudio AAC)." }, 415)
+    const id = uid()
+    const key = `${org}/${videoUpload[1]}/video-${id}.mp4`
+    await env.CATALOG.put(key, bytes, { httpMetadata: { contentType: "video/mp4" } })
+    try {
+      await env.DB.prepare(
+        "INSERT INTO catalog_videos(id,organization_id,product_id,r2_key,size) VALUES(?,?,?,?,?)",
+      ).bind(id, org, videoUpload[1], key, bytes.length).run()
+    } catch (error) {
+      await env.CATALOG.delete(key)
+      throw error
+    }
+    return json({ ok: true, id }, 201)
+  }
+
+  if (videoMatch && request.method === "DELETE") {
+    const video = await env.DB.prepare(
+      "SELECT r2_key key FROM catalog_videos WHERE id=? AND organization_id=?",
+    ).bind(videoMatch[1], org).first<{ key: string }>()
+    if (!video) return json({ error: "Vídeo não encontrado." }, 404)
+    await env.DB.prepare("DELETE FROM catalog_videos WHERE id=? AND organization_id=?")
+      .bind(videoMatch[1], org).run()
+    if (env.CATALOG) await env.CATALOG.delete(video.key)
     return json({ ok: true })
   }
 
@@ -905,6 +976,92 @@ async function findProducts(env: Env, organizationId: string, query: string, exa
   return rows.filter((p) =>
     keys(p).some((k) => k.includes(wanted) || wanted.includes(k)),
   )
+}
+
+export async function queueProductVideo(
+  env: Env,
+  organizationId: string,
+  conversationId: string,
+  inboundExternalId: string,
+  model: string,
+  explicitRequest: boolean,
+) {
+  const matches = await findProducts(env, organizationId, model, true)
+  if (matches.length !== 1 || !matches[0]!.authorized) return "ambiguous" as const
+  const product = matches[0]!
+  const video = await env.DB.prepare(
+    "SELECT id FROM catalog_videos WHERE organization_id=? AND product_id=?",
+  ).bind(organizationId, product.id).first()
+  if (!video) return "unavailable" as const
+
+  const inserted = await env.DB.prepare(
+    `INSERT OR IGNORE INTO catalog_video_deliveries
+      (id,organization_id,conversation_id,product_id,inbound_external_id,explicit_request)
+     SELECT ?,?,?,?,?,?
+     WHERE NOT EXISTS (
+       SELECT 1 FROM catalog_video_deliveries
+       WHERE organization_id=? AND conversation_id=? AND product_id=?
+         AND (status IN ('pending','processing') OR (?=0 AND status IN ('sent','needs_review')))
+     )`,
+  ).bind(
+    uid(), organizationId, conversationId, product.id, inboundExternalId,
+    explicitRequest ? 1 : 0, organizationId, conversationId, product.id, explicitRequest ? 1 : 0,
+  ).run()
+  return inserted.meta.changes ? "queued" as const : "already" as const
+}
+
+export async function processPendingProductVideos(env: Env, limit = 10) {
+  const interrupted = await env.DB.prepare(
+    `UPDATE catalog_video_deliveries SET status='needs_review',locked_until=NULL,
+      error_summary='Envio interrompido; resultado incerto.',updated_at=CURRENT_TIMESTAMP
+     WHERE status='processing' AND locked_until<=CURRENT_TIMESTAMP`,
+  ).run()
+  if (interrupted.meta.changes)
+    console.error("whatsapp_product_video_interrupted", { count: interrupted.meta.changes })
+
+  for (let index = 0; index < limit; index++) {
+    const job = await env.DB.prepare(
+      `SELECT id,organization_id organizationId,conversation_id conversationId,
+        product_id productId,inbound_external_id inboundExternalId
+       FROM catalog_video_deliveries WHERE status='pending' ORDER BY created_at,id LIMIT 1`,
+    ).first<{ id: string; organizationId: string; conversationId: string; productId: string; inboundExternalId: string }>()
+    if (!job) return
+    const claimed = await env.DB.prepare(
+      `UPDATE catalog_video_deliveries SET status='processing',
+        locked_until=datetime('now','+10 minutes'),updated_at=CURRENT_TIMESTAMP
+       WHERE id=? AND status='pending'`,
+    ).bind(job.id).run()
+    if (!claimed.meta.changes) continue
+
+    try {
+      const video = await env.DB.prepare(
+        `SELECT v.r2_key key,p.model FROM catalog_videos v
+         JOIN catalog_products p ON p.id=v.product_id AND p.organization_id=v.organization_id
+         WHERE v.product_id=? AND v.organization_id=? AND p.status='approved' AND p.authorized_for_sale=1`,
+      ).bind(job.productId, job.organizationId).first<{ key: string; model: string }>()
+      const object = video && await env.CATALOG?.get(video.key)
+      if (!video || !object) throw new Error("Vídeo ou produto autorizado indisponível.")
+      const response = await sendFile(
+        env, { userId: "", organizationId: job.organizationId, role: "ai" },
+        job.conversationId, new File([await object.arrayBuffer()], "modelo.mp4", { type: "video/mp4" }),
+        `Vídeo do modelo ${video.model}`, undefined,
+        `ai:${job.inboundExternalId}:video:${job.productId}`,
+      )
+      const data = await response.json() as { messageId?: string; error?: string }
+      if (!response.ok) throw new Error(data.error ?? `HTTP ${response.status}`)
+      await env.DB.prepare(
+        `UPDATE catalog_video_deliveries SET status='sent',message_id=?,locked_until=NULL,updated_at=CURRENT_TIMESTAMP
+         WHERE id=? AND status='processing'`,
+      ).bind(data.messageId ?? null, job.id).run()
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Erro desconhecido."
+      await env.DB.prepare(
+        `UPDATE catalog_video_deliveries SET status='needs_review',error_summary=?,locked_until=NULL,updated_at=CURRENT_TIMESTAMP
+         WHERE id=? AND status='processing'`,
+      ).bind(message.slice(0, 1000), job.id).run()
+      console.error("whatsapp_product_video_failed", { jobId: job.id, error: message })
+    }
+  }
 }
 
 const FINANCING_NOTE =

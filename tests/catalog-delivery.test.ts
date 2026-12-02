@@ -7,11 +7,14 @@ import { join } from "node:path"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
 import type { Env, Session } from "../worker/index"
+import worker from "../worker/index"
 
 import {
   catalogRoutes,
   queueCatalogDelivery,
   processPendingCatalogDeliveries,
+  processPendingProductVideos,
+  queueProductVideo,
   recoverUnqueuedCatalogDeliveries,
   runCatalogTool,
   sendCatalog,
@@ -94,6 +97,12 @@ function setup() {
     },
 
     CATALOG: {
+      async put(key: string, value: Uint8Array) {
+        files.set(key, value)
+      },
+      async delete(key: string | string[]) {
+        for (const item of Array.isArray(key) ? key : [key]) files.delete(item)
+      },
       async get(key: string) {
         const bytes = files.get(key)
 
@@ -205,6 +214,103 @@ afterEach(() => {
 })
 
 describe("envio integral do catálogo aprovado", () => {
+  it("cadastra um vídeo MP4 por produto com isolamento e validação", async () => {
+    const { db, env, files } = setup()
+    addProduct(db, "PIX", "org")
+    const auth = { userId: "user", organizationId: "org", role: "admin" } as Session
+    const upload = async (bytes: Uint8Array, mime = "video/mp4", session = auth) => {
+      const body = new FormData()
+      body.set("file", new File([bytes], "video.mp4", { type: mime }))
+      const request = new Request("https://example.com/api/catalog/products/PIX/video", { method: "POST", body })
+      return catalogRoutes(request, env, new URL(request.url), session)
+    }
+    expect((await upload(Uint8Array.of(1, 2, 3)))?.status).toBe(415)
+    expect((await upload(Uint8Array.of(0, 0, 0, 12, 102, 116, 121, 112, 105, 115, 111, 109)))?.status).toBe(201)
+    expect(files.size).toBe(1)
+    expect((await upload(Uint8Array.of(0, 0, 0, 12, 102, 116, 121, 112, 105, 115, 111, 109)))?.status).toBe(409)
+    expect((await upload(Uint8Array.of(0, 0, 0, 12, 102, 116, 121, 112, 105, 115, 111, 109), "video/mp4", { ...auth, organizationId: "org-other" }))?.status).toBe(404)
+    const id = (db.prepare("SELECT id FROM catalog_videos").get() as { id: string }).id
+    const request = new Request(`https://example.com/api/catalog/videos/${id}`, { method: "DELETE" })
+    expect((await catalogRoutes(request, env, new URL(request.url), auth))?.status).toBe(200)
+    expect(files.size).toBe(0)
+    db.close()
+  })
+
+  it("envia o vídeo uma vez por conversa e permite novo pedido explícito", async () => {
+    const { db, env, files } = setup()
+    addProduct(db, "PIX", "org")
+    db.prepare("INSERT INTO catalog_videos(id,organization_id,product_id,r2_key,size) VALUES('video','org','PIX','key',4)").run()
+    files.set("key", Uint8Array.of(1, 2, 3, 4))
+    const { fileMock } = mockAcceptedMessages()
+    expect(await queueProductVideo(env, "org", "conv", "first", "PIX", false)).toBe("queued")
+    expect(await queueProductVideo(env, "org", "conv", "second", "PIX", false)).toBe("already")
+    expect(await queueProductVideo(env, "org", "conv", "second", "PIX", true)).toBe("already")
+    await processPendingProductVideos(env)
+    expect(fileMock).toHaveBeenCalledTimes(1)
+    expect(fileMock.mock.calls[0]?.[3]).toMatchObject({ type: "video/mp4" })
+    expect(db.prepare("SELECT status FROM catalog_video_deliveries").get()).toMatchObject({ status: "sent" })
+    expect(await queueProductVideo(env, "org", "conv", "third", "PIX", false)).toBe("already")
+    expect(await queueProductVideo(env, "org", "conv", "fourth", "PIX", true)).toBe("queued")
+    expect(await queueProductVideo(env, "org", "conv", "fourth", "PIX", true)).toBe("already")
+    await processPendingProductVideos(env)
+    expect(fileMock).toHaveBeenCalledTimes(2)
+    db.close()
+  })
+
+  it("não envia modelos ambíguos, não autorizados ou sem vídeo e não repete resultado incerto", async () => {
+    const { db, env, files } = setup()
+    addProduct(db, "PIX", "org")
+    addProduct(db, "OUTRO", "org", { authorized: 0 })
+    expect(await queueProductVideo(env, "org", "conv", "first", "PIX", false)).toBe("unavailable")
+    expect(await queueProductVideo(env, "org", "conv", "first", "OUTRO", false)).toBe("ambiguous")
+    expect(await queueProductVideo(env, "org", "conv", "first", "PIX desconhecido", false)).toBe("ambiguous")
+    db.prepare("INSERT INTO catalog_videos(id,organization_id,product_id,r2_key,size) VALUES('video','org','PIX','key',4)").run()
+    files.set("key", Uint8Array.of(1, 2, 3, 4))
+    vi.mocked(sendFile).mockResolvedValue(new Response(JSON.stringify({ error: "Resultado incerto" }), { status: 502 }))
+    await queueProductVideo(env, "org", "conv", "first", "PIX", false)
+    await processPendingProductVideos(env)
+    expect(db.prepare("SELECT status FROM catalog_video_deliveries").get()).toMatchObject({ status: "needs_review" })
+    expect(await queueProductVideo(env, "org", "conv", "second", "PIX", false)).toBe("already")
+    await processPendingProductVideos(env)
+    expect(sendFile).toHaveBeenCalledTimes(1)
+    db.close()
+  })
+
+  it("não reenvia automaticamente um job interrompido depois de iniciado", async () => {
+    const { db, env } = setup()
+    addProduct(db, "PIX", "org")
+    db.prepare("INSERT INTO catalog_videos(id,organization_id,product_id,r2_key,size) VALUES('video','org','PIX','key',4)").run()
+    await queueProductVideo(env, "org", "conv", "first", "PIX", false)
+    db.exec("UPDATE catalog_video_deliveries SET status='processing',locked_until=datetime('now','-1 minute')")
+    await processPendingProductVideos(env)
+    expect(db.prepare("SELECT status FROM catalog_video_deliveries").get()).toMatchObject({ status: "needs_review" })
+    expect(sendFile).not.toHaveBeenCalled()
+    db.close()
+  })
+
+  it("processa o catálogo enfileirado pelo cron, sem depender do webhook", async () => {
+    const { db, env, files } = setup()
+    addProduct(db, "CRON-1", "org")
+    addProduct(db, "CRON-2", "org")
+    addImage(db, "CRON-1", "cron-photo")
+    files.set("cron-photo", Uint8Array.of(1, 2, 3, 4))
+    const { textMock, fileMock } = mockAcceptedMessages()
+    await queueCatalogDelivery(env, "org", "conv", "cron-inbound")
+
+    const tasks: Promise<unknown>[] = []
+    worker.scheduled(
+      { cron: "* * * * *", scheduledTime: 60_000, noRetry() {} },
+      env,
+      { waitUntil(task: Promise<unknown>) { tasks.push(task) }, passThroughOnException() {} } as ExecutionContext,
+    )
+    await Promise.all(tasks)
+
+    expect(textMock).toHaveBeenCalledTimes(2)
+    expect(fileMock).toHaveBeenCalledOnce()
+    expect(db.prepare("SELECT status FROM catalog_delivery_jobs").get()).toMatchObject({ status: "completed" })
+    db.close()
+  })
+
   it("envia apenas a foto principal do modelo recomendado e não aceita correspondência parcial", async () => {
     const { db, env, files } = setup()
     addProduct(db, "PIX", "org")

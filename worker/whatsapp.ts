@@ -3937,11 +3937,16 @@ export async function sendText(
 
     aiReplyKey?: string
 
+    beforeSend?: (messageId: string) => Promise<boolean>
+
     list?: { button: string; rows: Array<{ id: string; title: string }> }
   } = {},
 ) {
   if (options.aiReplyKey && auth.role !== "ai")
     return json({ error: "Chave de idempotência reservada à IA." }, 403)
+
+  if (options.beforeSend && auth.role !== "ai")
+    return json({ error: "Verificação reservada à IA." }, 403)
 
   if (
     !(await aiAssignmentValid(
@@ -4108,6 +4113,9 @@ export async function sendText(
 
         409,
       )
+
+    if (options.beforeSend && !(await options.beforeSend(messageId)))
+      return fail("conversation_changed", "A conversa mudou antes da retomada.", 409)
 
     result = await graphFetch(
       env,

@@ -475,7 +475,10 @@ describe("execução de fluxos", () => {
       async sendMessage(text: string) { messages.push(text) },
       async sendList(text: string, list: { button: string; rows: Array<{ id: string; title: string }> }) {
         expect(text).toContain("Theo")
-        expect(list.rows).toHaveLength(7)
+        expect(list.rows.map((row) => row.id)).toEqual([
+          "goo-modelos", "goo-precos", "goo-financiamento",
+          "goo-assistencia", "goo-pecas", "goo-duvidas",
+        ])
         menus++
       },
       async sendCatalog() { catalogs++ },

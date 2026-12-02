@@ -3,12 +3,17 @@ import { Bot, FileText, Trash2, Upload } from "lucide-react";
 import { api, errorMessage } from "./api";
 
 type Doc = { id: string; name: string; size: number; sourceType: string; sourceUrl: string | null; question: string | null; answer: string | null; createdAt: string };
-type Settings = { enabled: boolean; assistantName: string; instructions: string; mediaProcessingEnabled: boolean; recommendedProductPhotoEnabled: boolean; responseStyle: string; businessDescription: string; language: string };
+type Settings = { enabled: boolean; assistantName: string; instructions: string; mediaProcessingEnabled: boolean; recommendedProductPhotoEnabled: boolean; followupEnabled: boolean; responseStyle: string; businessDescription: string; language: string; learningEnabled: boolean; learningReferenceUserId: string | null };
+type LearningReference = { id: string; name: string; status: string };
+type Learning = { profile: string; learnedSamples: number; lastLearnedAt: string | null };
 
 export default function AISettings({ canEdit }: { canEdit: boolean }) {
   const [settings, setSettings] = useState<Settings | null>(null);
   const [ready, setReady] = useState(true);
   const [docs, setDocs] = useState<Doc[]>([]);
+  const [learning, setLearning] = useState<Learning>({ profile: "", learnedSamples: 0, lastLearnedAt: null });
+  const [learningReferences, setLearningReferences] = useState<LearningReference[]>([]);
+  const [suggestedLearningReferenceUserId, setSuggestedLearningReferenceUserId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
@@ -16,11 +21,20 @@ export default function AISettings({ canEdit }: { canEdit: boolean }) {
   const load = useCallback(async () => {
     try {
       const [s, d] = await Promise.all([
-        api<{ settings: Settings; serverReady: boolean }>("/api/ai/settings"),
+        api<{
+          settings: Settings;
+          serverReady: boolean;
+          learning: Learning;
+          learningReferenceOptions: LearningReference[];
+          suggestedLearningReferenceUserId: string | null;
+        }>("/api/ai/settings"),
         api<{ results: Doc[] }>("/api/ai/knowledge"),
       ]);
       setSettings(s.settings);
       setReady(s.serverReady);
+      setLearning(s.learning);
+      setLearningReferences(s.learningReferenceOptions);
+      setSuggestedLearningReferenceUserId(s.suggestedLearningReferenceUserId);
       setDocs(d.results);
     } catch (e) {
       setError(errorMessage(e));
@@ -41,6 +55,9 @@ export default function AISettings({ canEdit }: { canEdit: boolean }) {
           instructions: form.get("instructions"),
           mediaProcessingEnabled: form.get("mediaProcessingEnabled") === "on",
           recommendedProductPhotoEnabled: form.get("recommendedProductPhotoEnabled") === "on",
+          followupEnabled: form.get("followupEnabled") === "on",
+          learningEnabled: form.get("learningEnabled") === "on",
+          learningReferenceUserId: form.get("learningReferenceUserId") || null,
           responseStyle: form.get("responseStyle"),
           businessDescription: form.get("businessDescription"),
           language: form.get("language"),
@@ -136,12 +153,67 @@ export default function AISettings({ canEdit }: { canEdit: boolean }) {
         <label>Instruções da empresa (tom, horários, políticas, o que nunca prometer)
           <textarea name="instructions" rows={12} defaultValue={settings.instructions} disabled={!canEdit} />
         </label>
+        <div className="panel spaced">
+          <div className="panel-title">
+            <div><h3>Aprendizado contínuo com atendimento humano</h3><p>Use o Anderson como referência principal para o estilo comercial do Theo.</p></div>
+          </div>
+          <label>Atendente de referência
+            <select
+              name="learningReferenceUserId"
+              defaultValue={settings.learningReferenceUserId ?? suggestedLearningReferenceUserId ?? ""}
+              disabled={!canEdit || learningReferences.length === 0}
+            >
+              <option value="">Selecione um membro da equipe</option>
+              {learningReferences.map((member) => (
+                <option key={member.id} value={member.id} disabled={member.status !== "active"}>
+                  {member.name}{member.status !== "active" ? " (inativo)" : ""}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            <span>
+              <input
+                type="checkbox"
+                name="learningEnabled"
+                defaultChecked={settings.learningEnabled}
+                disabled={!canEdit || !learningReferences.some((member) => member.status === "active")}
+              />
+              Aprender com os atendimentos desse membro
+            </span>
+          </label>
+          <small className="muted">
+            No WhatsApp e no chat do site, o AV Flow separa mensagens de clientes, da IA e de atendentes pelo autor registrado. Mensagens sem autoria identificável não são atribuídas ao Anderson; vendas só entram como confirmadas quando registradas no CRM. O perfil aprendido orienta apenas o estilo, sem substituir as informações comerciais. Trechos são processados pela OpenAI e podem gerar custos de API.
+          </small>
+          {learning.learnedSamples > 0 ? (
+            <div>
+              <p className="muted">
+                {learning.learnedSamples} exemplos analisados
+                {learning.lastLearnedAt ? ` · atualização ${new Date(learning.lastLearnedAt).toLocaleString("pt-BR")}` : ""}
+              </p>
+              {learning.profile && <p className="muted whitespace-pre-wrap">{learning.profile}</p>}
+            </div>
+          ) : (
+            <p className="muted">
+              {settings.learningEnabled
+                ? "O histórico atribuído ao membro será processado automaticamente; novos atendimentos atualizarão a memória."
+                : "Ative o aprendizado para iniciar o processamento do histórico e atualizar a memória com novos atendimentos."}
+            </p>
+          )}
+        </div>
         <label>
           <span>
             <input type="checkbox" name="recommendedProductPhotoEnabled" defaultChecked={settings.recommendedProductPhotoEnabled} disabled={!canEdit} />
             Enviar foto principal ao recomendar um modelo
           </span>
           <small className="muted">A IA envia a foto principal e os dados do produto recomendado. Se não conseguir enviar a foto, solicita ajuda à equipe.</small>
+        </label>
+        <label>
+          <span>
+            <input type="checkbox" name="followupEnabled" defaultChecked={settings.followupEnabled} disabled={!canEdit} />
+            Retomar conversas automaticamente após 15 minutos
+          </span>
+          <small className="muted">Uma tentativa por pausa, até três por conversa, apenas após novas interações. Ignora atendimentos encerrados, solicitações à equipe e recusas identificadas. Sujeito à janela do WhatsApp e a custos da IA.</small>
         </label>
         <label>
           <span>
