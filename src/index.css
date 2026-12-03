@@ -292,7 +292,7 @@ h3 { font: 700 14px var(--font-display); }
 .inbox-conversation-wrap .inbox-conversation { padding-right: 36px; }
 .inbox-item-menu { position: absolute; right: 6px; top: 50%; transform: translateY(-50%); display: inline-flex; padding: 5px; border: 0; border-radius: 6px; color: #758279; background: transparent; }
 .inbox-item-menu:hover, .inbox-message-menu:hover { background: #e8f4ec; }
-.inbox-context-menu { position: fixed; z-index: 1000; display: flex; min-width: 190px; flex-direction: column; padding: 5px; border: 1px solid #dfe9e2; border-radius: 8px; background: #fff; box-shadow: 0 6px 22px rgb(0 0 0 / 15%); }
+.inbox-context-menu { position: fixed; z-index: 1000; display: flex; min-width: 190px; max-height: calc(100vh - 16px); overflow-y: auto; flex-direction: column; padding: 5px; border: 1px solid #dfe9e2; border-radius: 8px; background: #fff; box-shadow: 0 6px 22px rgb(0 0 0 / 15%); }
 .inbox-context-menu button { padding: 9px 10px; border: 0; border-radius: 5px; background: transparent; text-align: left; font-size: 12px; }
 .inbox-context-menu button:hover { background: #edf8f2; }
 .inbox-context-menu .destructive { color: #b3261e; }

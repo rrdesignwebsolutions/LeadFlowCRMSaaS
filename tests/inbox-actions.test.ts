@@ -609,6 +609,44 @@ describe("ações da caixa de entrada", () => {
     db.close()
   })
 
+  it("marca uma conversa como lida sem remover aviso nem alterar outras empresas", async () => {
+    const { db, call } = setup()
+    db.exec(`
+      INSERT INTO organizations(id,name,slug) VALUES('other','Outra','outra');
+      UPDATE conversations SET unread_count=4,human_requested_at=CURRENT_TIMESTAMP,ai_state='HUMANO' WHERE id='conv';
+    `)
+    expect((await call("/api/conversations/conv/read", "POST", "agent", "other"))?.status).toBe(404)
+    expect(db.prepare("SELECT unread_count FROM conversations WHERE id='conv'").get()).toMatchObject({ unread_count: 4 })
+    expect((await call("/api/conversations/conv/read", "POST", "agent"))?.status).toBe(200)
+    expect(db.prepare("SELECT unread_count,human_requested_at,ai_state FROM conversations WHERE id='conv'").get())
+      .toMatchObject({ unread_count: 0, human_requested_at: expect.any(String), ai_state: "HUMANO" })
+    db.close()
+  })
+
+  it("marca todas as conversas da empresa como lidas, inclusive fora do limite da lista", async () => {
+    const { db, call } = setup()
+    db.exec(`
+      INSERT INTO organizations(id,name,slug) VALUES('other','Outra','outra');
+      INSERT INTO contacts(id,organization_id,phone_e164) VALUES('other-contact','other','15550000000');
+      INSERT INTO integrations(id,organization_id,provider) VALUES('other-integration','other','meta_whatsapp');
+      INSERT INTO conversations(id,organization_id,contact_id,integration_id,unread_count)
+        VALUES('other-conv','other','other-contact','other-integration',3);
+      UPDATE conversations SET unread_count=2,human_requested_at=CURRENT_TIMESTAMP,ai_state='HUMANO' WHERE id='conv';
+      WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<201)
+        INSERT INTO contacts(id,organization_id,phone_e164) SELECT 'bulk-'||i,'org','9'||i FROM n;
+      WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<201)
+        INSERT INTO conversations(id,organization_id,contact_id,integration_id,unread_count)
+        SELECT 'bulk-conv-'||i,'org','bulk-'||i,'integration',1 FROM n;
+    `)
+    expect(await (await call("/api/conversations/read-all", "POST", "agent"))?.json()).toEqual({ ok: true, marked: 202 })
+    expect(db.prepare("SELECT COUNT(*) count FROM conversations WHERE organization_id='org' AND unread_count>0").get()).toMatchObject({ count: 0 })
+    expect(db.prepare("SELECT unread_count,human_requested_at,ai_state FROM conversations WHERE id='conv'").get())
+      .toMatchObject({ unread_count: 0, human_requested_at: expect.any(String), ai_state: "HUMANO" })
+    expect(db.prepare("SELECT unread_count FROM conversations WHERE id='other-conv'").get()).toMatchObject({ unread_count: 3 })
+    expect(await (await call("/api/conversations/read-all", "POST", "agent"))?.json()).toEqual({ ok: true, marked: 0 })
+    db.close()
+  })
+
   it("restringe exclusões a administradores e isola organizações", async () => {
     const { db, call } = setup()
     expect((await call("/api/messages/message", "DELETE", "agent"))?.status).toBe(403)

@@ -30,6 +30,8 @@ A migração aditiva `0022_whatsapp_reliability.sql` registra origem, disponibil
 
 A migração aditiva `0023_ai_conversation_state.sql` separa o estado da IA (`IA_ATIVA`/`HUMANO`) e do catálogo (`PENDENTE`/`ENVIANDO`/`ENVIADO`/`FALHOU`). Aplique-a antes de publicar o Worker. Mensagens antigas sem job são recuperadas pelo cron somente quando têm conteúdo processável, ainda estão dentro da janela de atendimento e não possuem resposta anterior registrada.
 
+Na caixa de entrada, marcar uma conversa ou todas como lidas altera o contador compartilhado no CRM, sem remover avisos da equipe ou enviar confirmação de leitura à Meta. A ação em massa abrange todas as conversas da empresa, independentemente dos filtros e do limite da lista.
+
 A migração `0032_catalog_card_total.sql` adiciona o valor total opcional no cartão aos produtos. Preencha o total manualmente; ele não é calculado a partir das parcelas e é informado no catálogo e à IA quando cadastrado.
 
 A migração `0033_catalog_card_interest.sql` acrescenta a condição opcional das parcelas no cartão. O cadastro permite marcar sem juros ou com pequena taxa da máquina; produtos existentes permanecem sem condição informada até serem editados. A condição escolhida aparece no catálogo e nas consultas da IA.

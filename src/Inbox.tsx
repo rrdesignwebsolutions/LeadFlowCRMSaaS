@@ -238,6 +238,7 @@ export default function Inbox({
   const [assigning, setAssigning] = useState(false)
   const [assignmentNotice, setAssignmentNotice] = useState("")
   const [clearingRequests, setClearingRequests] = useState(false)
+  const [markingAllRead, setMarkingAllRead] = useState(false)
   const [requestsNotice, setRequestsNotice] = useState("")
   const [contextMenu, setContextMenu] = useState<{
     kind: "conversation" | "message"
@@ -343,7 +344,7 @@ export default function Inbox({
       kind,
       id,
       x: Math.max(8, Math.min(x, window.innerWidth - 270)),
-      y: Math.max(8, Math.min(y, window.innerHeight - 250)),
+      y: Math.max(8, Math.min(y, window.innerHeight - 290)),
     })
   }
 
@@ -363,12 +364,12 @@ export default function Inbox({
     }
   }, [contextMenu])
 
-  async function markUnread(id: string) {
+  async function markConversation(id: string, read: boolean) {
     setContextMenu(null)
     setError("")
     try {
-      await api(`/api/conversations/${id}/unread`, { method: "POST" })
-      if (activeId === id) {
+      await api(`/api/conversations/${id}/${read ? "read" : "unread"}`, { method: "POST" })
+      if (!read && activeId === id) {
         initialConversationPending.current = false
         setActiveId(null)
         setThread(null)
@@ -377,6 +378,24 @@ export default function Inbox({
       onRead()
     } catch (e) {
       setError(errorMessage(e))
+    }
+  }
+
+  async function markAllRead() {
+    setMarkingAllRead(true)
+    setError("")
+    setRequestsNotice("")
+    try {
+      const { marked } = await api<{ marked: number }>("/api/conversations/read-all", { method: "POST" })
+      if (!Number.isInteger(marked) || marked < 0)
+        throw new Error("O servidor não confirmou quantas conversas foram marcadas como lidas.")
+      await loadList()
+      onRead()
+      setRequestsNotice(marked === 0 ? "Nenhuma conversa não lida." : `${marked} ${marked === 1 ? "conversa marcada" : "conversas marcadas"} como lida${marked === 1 ? "" : "s"}.`)
+    } catch (e) {
+      setError(errorMessage(e))
+    } finally {
+      setMarkingAllRead(false)
     }
   }
 
@@ -821,6 +840,9 @@ export default function Inbox({
             Não lidas{unreadConversations > 0 ? ` ${unreadConversations}` : ""}
           </button>
         </div>
+        <button type="button" className="inbox-clear-requests" onClick={() => void markAllRead()} disabled={markingAllRead} title="Marca todas as conversas da empresa como lidas para a equipe, independentemente dos filtros">
+          {markingAllRead ? "Marcando como lidas..." : "Marcar todas como lidas"}
+        </button>
         <button type="button" className="inbox-clear-requests" onClick={() => void clearAllHumanRequests()} disabled={clearingRequests} title="Remove os avisos de todas as conversas, sem alterar o atendimento">
           {clearingRequests ? "Removendo avisos..." : "Remover todos os avisos da equipe"}
         </button>
@@ -1542,7 +1564,16 @@ export default function Inbox({
             <button
               type="button"
               role="menuitem"
-              onClick={() => void markUnread(contextMenu.id)}
+              onClick={() => void markConversation(contextMenu.id, true)}
+            >
+              Marcar como lida
+            </button>
+          )}
+          {contextMenu.kind === "conversation" && (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => void markConversation(contextMenu.id, false)}
             >
               Marcar como não lida
             </button>

@@ -4499,6 +4499,13 @@ export async function whatsappRoutes(
     return json({ ok: true, cleared: result.meta.changes })
   }
 
+  if (path === "/api/conversations/read-all" && request.method === "POST") {
+    const result = await env.DB.prepare(
+      "UPDATE conversations SET unread_count=0 WHERE organization_id=? AND unread_count>0",
+    ).bind(org).run()
+    return json({ ok: true, marked: result.meta.changes })
+  }
+
   if (path === "/api/conversations" && request.method === "GET") {
     const leadId = url.searchParams.get("leadId")
     const conversationId = url.searchParams.get("conversationId")
