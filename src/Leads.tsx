@@ -126,8 +126,12 @@ export function scoreCategory(score: number | null): "hot" | "warm" | "cold" | "
   return score >= 70 ? "hot" : score >= 40 ? "warm" : "cold";
 }
 
+export function leadCategory(lead: Pick<Lead, "status" | "aiScore">): ReturnType<typeof scoreCategory> {
+  return lead.status === "hot" ? "hot" : scoreCategory(lead.aiScore);
+}
+
 const scoreColumns = [
-  { key: "hot", label: "Quentes", range: "Nota 70 a 100", icon: Flame },
+  { key: "hot", label: "Quentes", range: "Status Quente ou nota 70 a 100", icon: Flame },
   { key: "warm", label: "Mornos", range: "Nota 40 a 69", icon: Sun },
   { key: "cold", label: "Frios", range: "Nota abaixo de 40", icon: Snowflake },
   { key: "unscored", label: "Sem nota", range: "Aguardando avaliação", icon: CircleHelp },
@@ -192,11 +196,11 @@ function readLeadSort(organizationId: string): SortOption[] {
   }
 }
 
-function ScoreBadge({ score }: { score: number | null }) {
+function ScoreBadge({ score, showSource = false }: { score: number | null; showSource?: boolean }) {
   if (score === null) return <>—</>;
   const tone = scoreCategory(score);
   const label = tone === "hot" ? "Quente" : tone === "warm" ? "Morno" : "Frio";
-  return <span className={`score-badge ${tone}`} title="Probabilidade de compra estimada pela IA (0 a 100)">{score} · {label}</span>;
+  return <span className={`score-badge ${tone}`} title="Probabilidade de compra estimada pela IA (0 a 100)">{showSource ? `Nota da IA: ${score}` : `${score} · ${label}`}</span>;
 }
 
 export default function Leads({ organizationId, leads, loadError, onChanged, canImport, onOpenConversation }: { organizationId: string; leads: Lead[]; loadError: string; onChanged: () => void; canImport: boolean; onOpenConversation: (conversation: Conversation) => void }) {
@@ -379,17 +383,17 @@ export default function Leads({ organizationId, leads, loadError, onChanged, can
         {loadError && <p className="auth-error" role="alert">{loadError}</p>}
         <div className="leads-board-intro">
           <div>
-            <h2>Qualificação por IA</h2>
-            <p>Organizado pela nota da IA. O status comercial pode ser consultado nos detalhes.</p>
+            <h2>Qualificação dos leads</h2>
+            <p>Leads com status Quente aparecem em Quentes; os demais são organizados pela nota da IA.</p>
           </div>
           <span>{visible.length} {visible.length === 1 ? "lead exibido" : "leads exibidos"}</span>
         </div>
         {!visible.length && <p className="leads-board-notice">{leads.length ? "Nenhum lead encontrado com esses filtros." : "Você ainda não tem leads. Clique em “Novo lead” para cadastrar o primeiro."}</p>}
         <p className="leads-board-scroll-hint">Deslize para o lado para ver todas as colunas</p>
-        <div className="leads-board-scroll" role="region" aria-label="Colunas de leads por nota da IA" tabIndex={0}>
+        <div className="leads-board-scroll" role="region" aria-label="Colunas de qualificação dos leads" tabIndex={0}>
           <div className="leads-board">
             {scoreColumns.map(({ key, label, range, icon: Icon }) => {
-              const columnLeads = visible.filter((lead) => scoreCategory(lead.aiScore) === key);
+              const columnLeads = visible.filter((lead) => leadCategory(lead) === key);
               return (
                 <section key={key} className={`leads-column ${key}`} aria-labelledby={`leads-column-${key}`}>
                   <div className="leads-column-header">
@@ -410,7 +414,8 @@ export default function Leads({ organizationId, leads, loadError, onChanged, can
                         </div>
                         <div className="lead-card-interest"><span>INTERESSE</span><p>{lead.productInterest || "Interesse não informado"}</p></div>
                         <div className="lead-card-tags">
-                          {lead.aiScore !== null && <ScoreBadge score={lead.aiScore} />}
+                          {lead.status === "hot" && scoreCategory(lead.aiScore) !== "hot" && <span className="tag">Status: Quente</span>}
+                          {lead.aiScore !== null && <ScoreBadge score={lead.aiScore} showSource={lead.status === "hot" && scoreCategory(lead.aiScore) !== "hot"} />}
                         </div>
                         {lead.followUpAt && <div className="lead-card-followup"><CalendarClock size={13} aria-hidden="true" /> Follow-up: {new Date(lead.followUpAt).toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" })}</div>}
                         </button>

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { scoreCategory, sortLeads } from "../src/Leads"
+import { leadCategory, scoreCategory, sortLeads } from "../src/Leads"
 
 describe("colunas de leads por nota da IA", () => {
   it.each([
@@ -12,6 +12,13 @@ describe("colunas de leads por nota da IA", () => {
     [100, "hot"],
   ] as const)("classifica a nota %s como %s", (score, category) => {
     expect(scoreCategory(score)).toBe(category)
+  })
+
+  it("coloca o status Quente na coluna Quentes sem alterar a nota da IA", () => {
+    expect(leadCategory({ status: "hot", aiScore: 50 })).toBe("hot")
+    expect(leadCategory({ status: "hot", aiScore: null })).toBe("hot")
+    expect(leadCategory({ status: "qualified", aiScore: 50 })).toBe("warm")
+    expect(leadCategory({ status: "qualified", aiScore: 70 })).toBe("hot")
   })
 
   describe("ordenação dos leads", () => {
