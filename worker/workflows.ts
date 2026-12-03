@@ -143,6 +143,7 @@ async function loadRuntimeContext(
      JOIN contacts ct ON ct.id=c.contact_id AND ct.organization_id=c.organization_id
      JOIN leads l ON l.contact_id=c.contact_id AND l.organization_id=c.organization_id
      WHERE m.organization_id=? AND m.conversation_id=? AND m.external_id=?
+       AND c.financing_private_inbound_id IS NULL
        AND m.direction='inbound'`,
   )
     .bind(organizationId, conversationId, inboundExternalId)

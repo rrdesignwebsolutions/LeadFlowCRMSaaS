@@ -48,6 +48,7 @@ type TestDecision = {
   videoModel?: string | null
   videoExplicitRequest?: boolean
   sendCatalogForReview?: boolean
+  requestFinancingData?: boolean
   handoff: boolean
   offerSalesperson: boolean
   lead: {
@@ -81,6 +82,7 @@ function setup(
     assistantName?: string
     requestedAt?: string | null
     recommendedProductPhotoEnabled?: boolean
+    financingPrivateHandoffEnabled?: boolean
   } = {},
 ) {
   const statements: string[] = []
@@ -89,7 +91,7 @@ function setup(
       return {
         bind() { return this },
         async first() {
-          if (sql.includes("FROM ai_settings")) return { enabled: 1, assistant_name: options.assistantName ?? "Ana", instructions: "", recommendedProductPhotoEnabled: options.recommendedProductPhotoEnabled ? 1 : 0 }
+          if (sql.includes("FROM ai_settings")) return { enabled: 1, assistant_name: options.assistantName ?? "Ana", instructions: "", recommendedProductPhotoEnabled: options.recommendedProductPhotoEnabled ? 1 : 0, financingPrivateHandoffEnabled: options.financingPrivateHandoffEnabled ? 1 : 0 }
           if (sql.includes("SELECT l.id leadId")) return {
             leadId: "lead", status: "in_service", handoffAt: null, organization: options.organization ?? "Loja",
             contactName: null, attendantName: null, humanActive: null, aiState: options.aiState ?? "IA_ATIVA",
@@ -169,6 +171,19 @@ afterEach(() => {
 })
 
 describe("oferta de vendedor pela IA", () => {
+  it("transfere antes de pedir dados ao escolher o modelo para financiamento de outra pessoa", async () => {
+    const { env, statements, fetchMock } = setup(decision({ requestFinancingData: true }), 2, { financingPrivateHandoffEnabled: true })
+    await autoReply(env, "org", "conversation", "latest")
+    expect(statements.some((sql) => sql.includes("financing_private_inbound_id=?"))).toBe(true)
+    expect(vi.mocked(sendText).mock.calls[0]?.[3]).toContain("CPF")
+    expect(vi.mocked(sendText).mock.calls[0]?.[4]).toMatchObject({
+      financingHandoffInboundId: "latest",
+      aiReplyKey: "ai:latest:financing-data",
+    })
+    const request = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body))
+    expect(request.instructions).toContain("escolheu o modelo para prosseguir")
+  })
+
   it("enfileira o catálogo pendente para análise após a qualificação, sem outra saudação", async () => {
     vi.mocked(catalogEnabled).mockResolvedValue(true)
     vi.mocked(hasActiveMenuWorkflow).mockResolvedValue(true)

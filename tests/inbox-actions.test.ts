@@ -3,8 +3,9 @@ import { readdirSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import type { Env, Session } from "../worker/index"
-import { encryptToken, handleMetaPayload, sendText, whatsappRoutes } from "../worker/whatsapp"
+import { encryptToken, handleMetaPayload, processWhatsAppJob, sendText, whatsappRoutes } from "../worker/whatsapp"
 import { createFinancingOffer } from "../worker/financing-request"
+import { classifyLead, startPrivateFinancingHandoff } from "../worker/ai"
 
 afterEach(() => vi.unstubAllGlobals())
 
@@ -65,6 +66,78 @@ function setup() {
 }
 
 describe("ações da caixa de entrada", () => {
+  it("avisa a equipe e pausa antes de pedir dados; protege mensagens seguintes e bloqueia a retomada da IA", async () => {
+    const { db, env, call } = setup()
+    env.ENCRYPTION_KEY = btoa("01234567890123456789012345678901")
+    env.GRAPH_API_BASE = "https://graph.example.test"
+    env.OPENAI_API_KEY = "test"
+    db.prepare("UPDATE integrations SET access_token_enc=? WHERE id='integration'")
+      .run(await encryptToken(env, "test-token"))
+    db.prepare("UPDATE messages SET external_created_at=? WHERE id='message'").run(new Date(Date.now() - 2000).toISOString())
+    const fetchMock = vi.fn(async () => {
+      expect(db.prepare("SELECT ai_state,human_requested_at,financing_private_inbound_id FROM conversations WHERE id='conv'").get())
+        .toMatchObject({ ai_state: "HUMANO", human_requested_at: expect.any(String), financing_private_inbound_id: "wamid" })
+      return new Response(JSON.stringify({ messages: [{ id: "wamid.request" }] }), { status: 200 })
+    })
+    vi.stubGlobal("fetch", fetchMock)
+    expect(await startPrivateFinancingHandoff(env, "org", "conv", "wamid")).toBe(true)
+    expect(fetchMock).toHaveBeenCalledOnce()
+    expect(db.prepare("SELECT body FROM messages WHERE ai_reply_key='ai:wamid:financing-data'").get())
+      .toMatchObject({ body: expect.stringContaining("CPF") })
+    db.exec(`
+      INSERT INTO messages(id,organization_id,conversation_id,external_id,direction,type,body,status,content_available)
+        VALUES('private','org','conv','private-ext','inbound','text','dados privados','received',1);
+      INSERT INTO whatsapp_processing_jobs(id,organization_id,conversation_id,inbound_external_id)
+        VALUES('private-job','org','conv','private-ext');
+    `)
+    await processWhatsAppJob(env, "private-job")
+    await classifyLead(env, "org", "conv", "private-ext")
+    expect(db.prepare("SELECT status FROM whatsapp_processing_jobs WHERE id='private-job'").get()).toMatchObject({ status: "completed" })
+    expect(fetchMock).toHaveBeenCalledOnce()
+    expect((await call("/api/conversations/conv/assignment", "POST", "agent", "org", { assignedTo: null }))?.status).toBe(409)
+    expect((await sendText(env, { userId: "", organizationId: "org", role: "ai" }, "conv", "Resposta automática")).status).toBe(409)
+    expect(db.prepare("SELECT ai_state FROM conversations WHERE id='conv'").get()).toMatchObject({ ai_state: "HUMANO" })
+    db.close()
+  })
+
+  it("mantém a conversa protegida e o aviso se falhar o envio do pedido de dados", async () => {
+    const { db, env } = setup()
+    env.ENCRYPTION_KEY = btoa("01234567890123456789012345678901")
+    db.prepare("UPDATE integrations SET access_token_enc=? WHERE id='integration'")
+      .run(await encryptToken(env, "test-token"))
+    db.prepare("UPDATE messages SET external_created_at=? WHERE id='message'").run(new Date().toISOString())
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("Falha", { status: 500 })))
+    await expect(startPrivateFinancingHandoff(env, "org", "conv", "wamid")).rejects.toThrow("falhou")
+    expect(db.prepare("SELECT ai_state,human_requested_at,financing_private_inbound_id FROM conversations WHERE id='conv'").get())
+      .toMatchObject({ ai_state: "HUMANO", human_requested_at: expect.any(String), financing_private_inbound_id: "wamid" })
+    db.close()
+  })
+
+  it("não pede dados se chegar nova mensagem enquanto a equipe é notificada", async () => {
+    const { db, env } = setup()
+    env.ENCRYPTION_KEY = btoa("01234567890123456789012345678901")
+    env.RESEND_API_KEY = "test"
+    env.EMAIL_FROM = "Equipe <team@example.test>"
+    db.prepare("UPDATE integrations SET access_token_enc=? WHERE id='integration'")
+      .run(await encryptToken(env, "test-token"))
+    db.exec("INSERT INTO organization_members(organization_id,user_id,role) VALUES('org','user','admin')")
+    db.prepare("UPDATE messages SET external_created_at=? WHERE id='message'").run(new Date(Date.now() - 2000).toISOString())
+    const fetchMock = vi.fn(async () => {
+      db.prepare(`INSERT INTO messages(id,organization_id,conversation_id,external_id,direction,type,body,status,content_available,external_created_at)
+        VALUES('new-private','org','conv','new-private-ext','inbound','text','dados privados','received',1,?)`)
+        .run(new Date(Date.now() - 1000).toISOString())
+      return new Response("{}", { status: 200 })
+    })
+    vi.stubGlobal("fetch", fetchMock)
+    await expect(startPrivateFinancingHandoff(env, "org", "conv", "wamid")).rejects.toThrow("falhou")
+    expect(fetchMock).toHaveBeenCalledOnce()
+    expect(db.prepare("SELECT ai_state,financing_private_inbound_id FROM conversations WHERE id='conv'").get())
+      .toMatchObject({ ai_state: "HUMANO", financing_private_inbound_id: "wamid" })
+    expect(db.prepare("SELECT status,error_code FROM messages WHERE ai_reply_key='ai:wamid:financing-data'").get())
+      .toMatchObject({ status: "failed", error_code: "conversation_changed" })
+    db.close()
+  })
+
   it("não chama a Meta se a conversa mudar antes de uma retomada", async () => {
     const { db, env } = setup()
     env.ENCRYPTION_KEY = btoa("01234567890123456789012345678901")

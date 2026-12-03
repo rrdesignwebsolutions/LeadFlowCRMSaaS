@@ -57,6 +57,28 @@ afterEach(() => {
 })
 
 describe("aprendizado contínuo de referência humana", () => {
+  it("não envia conversas de financiamento protegidas para aprendizado, mesmo com venda", async () => {
+    const { db, env } = setup()
+    db.exec(`
+      INSERT INTO contacts(id,organization_id,phone_e164) VALUES('contact','org','15551234567');
+      INSERT INTO integrations(id,organization_id,provider) VALUES('integration','org','meta_whatsapp');
+      INSERT INTO conversations(id,organization_id,contact_id,integration_id,financing_private_inbound_id)
+        VALUES('conversation','org','contact','integration','trigger');
+      INSERT INTO leads(id,organization_id,contact_id) VALUES('lead','org','contact');
+      INSERT INTO ai_settings(organization_id,enabled,learning_enabled,learning_reference_user_id) VALUES('org',1,1,'anderson');
+      INSERT INTO ai_learning_profiles(organization_id,reference_user_id) VALUES('org','anderson');
+      INSERT INTO messages(id,organization_id,conversation_id,direction,type,body,status,is_ai,sent_by)
+        VALUES('human','org','conversation','outbound','text','dados de financiamento','sent',0,'anderson');
+      INSERT INTO sales(id,organization_id,lead_id,amount_cents,sold_at,confirmed_by)
+        VALUES('sale','org','lead',100000,'2026-12-01T12:00:00.000Z','admin');
+    `)
+    const fetchMock = vi.fn()
+    vi.stubGlobal("fetch", fetchMock)
+    await processPendingReferenceLearning(env)
+    expect(fetchMock).not.toHaveBeenCalled()
+    db.close()
+  })
+
   it("sugere Anderson quando único, exige membro ativo e reinicia a memória ao trocar a referência", async () => {
     const { db, call } = setup()
     const settings = await (await call("GET"))?.json() as {

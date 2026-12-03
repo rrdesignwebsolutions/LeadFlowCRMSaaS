@@ -43,6 +43,16 @@ function setup() {
 }
 
 describe("consentimento de processamento de mídia", () => {
+  it("configura sequência e inclusão de conversas existentes por empresa", async () => {
+    const { db, call } = setup()
+    expect(await (await call("GET"))?.json()).toMatchObject({ settings: { followupSequenceEnabled: false, followupIncludeExisting: false } })
+    await call("PUT", { enabled: true, followupEnabled: true, followupSequenceEnabled: true, followupIncludeExisting: true, financingPrivateHandoffEnabled: true })
+    expect(await (await call("GET"))?.json()).toMatchObject({ settings: { followupSequenceEnabled: true, followupIncludeExisting: true, financingPrivateHandoffEnabled: true } })
+    await call("PUT", { enabled: true })
+    expect(await (await call("GET"))?.json()).toMatchObject({ settings: { followupSequenceEnabled: true, followupIncludeExisting: true, financingPrivateHandoffEnabled: true } })
+    db.close()
+  })
+
   it("ativa retomadas apenas para novas interações e mantém a data em salvamentos posteriores", async () => {
     const { db, call } = setup()
     expect(await (await call("GET"))?.json()).toMatchObject({ settings: { followupEnabled: false } })

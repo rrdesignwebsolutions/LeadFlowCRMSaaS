@@ -38,6 +38,7 @@ export async function applyPriorityForm(
      JOIN conversations c ON c.id=m.conversation_id AND c.organization_id=m.organization_id
      JOIN leads l ON l.contact_id=c.contact_id AND l.organization_id=c.organization_id
      WHERE m.organization_id=? AND m.conversation_id=? AND m.external_id=?
+       AND c.financing_private_inbound_id IS NULL
        AND m.direction='inbound' AND m.type='text' AND m.content_available=1
        AND m.id=(SELECT first.id FROM messages first
          WHERE first.organization_id=m.organization_id AND first.conversation_id=m.conversation_id

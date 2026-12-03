@@ -46,7 +46,7 @@ function setup(options: {
         },
       }
     },
-    async batch(items: Array<{ sql: string; args: unknown[] }>) { statements.push(...items); return [] },
+    async batch(items: Array<{ sql: string; args: unknown[] }>) { statements.push(...items); return items.map(() => ({ meta: { changes: 1 } })) },
   }
   const env = { DB: db, OPENAI_API_KEY: "test" } as unknown as Env
   const call = (assignedTo: unknown) => {
@@ -71,6 +71,7 @@ describe("atribuição de conversas", () => {
       "agent",
       "conv",
       "org",
+      "agent",
     ])
     expect(autoReply).not.toHaveBeenCalled()
   })

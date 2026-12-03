@@ -162,7 +162,7 @@ export async function generateConversationFollowup(
   const raw = await llm(env, {
     instructions: `Você é ${assistantName}, assistente da empresa.
 Instruções adicionais da empresa: ${instructions.slice(0, 4000)}
-REGRAS PRIORITÁRIAS: Avalie se é apropriado retomar esta conversa de atendimento após 15 minutos sem resposta. Não envie se o cliente pediu para não receber mensagens, encerrou a conversa, está aguardando a equipe, pediu retorno em outro horário, ou se não há assunto comercial claro. Não crie informações, preços, promessas ou pressão. Se for apropriado, escreva uma única mensagem curta e cordial, retomando apenas o assunto que estava em andamento, sem dizer que o cliente está demorando.`,
+REGRAS PRIORITÁRIAS: Avalie se é apropriado retomar esta conversa de atendimento sem resposta. Não envie se o cliente pediu para não receber mensagens, encerrou a conversa, está aguardando a equipe, pediu retorno em outro horário, ou se não há assunto comercial claro. Considere as tentativas anteriores e não seja repetitivo ou insistente. Não crie informações, preços, promessas ou pressão. Se for apropriado, escreva uma única mensagem curta e cordial, retomando apenas o assunto que estava em andamento, sem dizer que o cliente está demorando.`,
     input: [{ role: "user", content: [{ type: "input_text", text: history.map((m) =>
       `${m.direction === "inbound" ? "CLIENTE" : "ASSISTENTE"}: ${m.body}`,
     ).join("\n") }] }],
@@ -484,6 +484,8 @@ async function processReferenceLearningOrganization(
          ) confirmedSale
        FROM messages m
        WHERE m.organization_id=? AND m.sent_by=? AND m.direction='outbound'
+         AND EXISTS (SELECT 1 FROM conversations c WHERE c.organization_id=m.organization_id
+           AND c.id=m.conversation_id AND c.financing_private_inbound_id IS NULL)
          AND m.is_ai=0 AND m.type='text' AND m.body IS NOT NULL
          AND m.rowid>?
        ORDER BY m.rowid LIMIT ?`,
@@ -578,7 +580,7 @@ async function processReferenceLearningOrganization(
            ON c.organization_id=m.organization_id AND c.id=m.conversation_id
          JOIN leads l
            ON l.organization_id=c.organization_id AND l.contact_id=c.contact_id
-         WHERE l.organization_id=? AND l.id=? AND m.sent_by=?
+         WHERE l.organization_id=? AND l.id=? AND m.sent_by=? AND c.financing_private_inbound_id IS NULL
            AND m.direction='outbound' AND m.is_ai=0 AND m.type='text'
            AND m.status IN ('accepted','sent','delivered','read')
            AND m.body IS NOT NULL
@@ -605,7 +607,7 @@ async function processReferenceLearningOrganization(
                    ON c.organization_id=m.organization_id AND c.id=m.conversation_id
                JOIN contacts ct
                    ON ct.organization_id=c.organization_id AND ct.id=c.contact_id
-               WHERE m.organization_id=? AND m.conversation_id=?
+               WHERE m.organization_id=? AND m.conversation_id=? AND c.financing_private_inbound_id IS NULL
                    AND m.rowid<=? AND m.body IS NOT NULL
                    AND m.status IN ('received','accepted','sent','delivered','read')
                ORDER BY m.rowid DESC LIMIT 8`,
@@ -808,6 +810,7 @@ type Decision = {
   videoModel: string | null
   videoExplicitRequest: boolean
   sendCatalogForReview: boolean
+  requestFinancingData: boolean
   handoff: boolean
   offerSalesperson: boolean
   offerFinancingSimulation: boolean
@@ -838,6 +841,7 @@ const decisionSchema = {
     videoModel: nullableString,
     videoExplicitRequest: { type: "boolean" },
     sendCatalogForReview: { type: "boolean" },
+    requestFinancingData: { type: "boolean" },
     handoff: { type: "boolean" },
     offerSalesperson: { type: "boolean" },
     offerFinancingSimulation: { type: "boolean" },
@@ -878,7 +882,7 @@ const decisionSchema = {
       ],
     },
   },
-  required: ["reply", "recommendedModel", "videoModel", "videoExplicitRequest", "sendCatalogForReview", "handoff", "offerSalesperson", "offerFinancingSimulation", "financingNameClean", "financingGoodScore", "lead"],
+  required: ["reply", "recommendedModel", "videoModel", "videoExplicitRequest", "sendCatalogForReview", "requestFinancingData", "handoff", "offerSalesperson", "offerFinancingSimulation", "financingNameClean", "financingGoodScore", "lead"],
 }
 const clip = (value: unknown, max: number) =>
   typeof value === "string" && value.trim() ? value.trim().slice(0, max) : null
@@ -1182,7 +1186,7 @@ export async function autoReply(
   if (!env.OPENAI_API_KEY) return
 
   const settings = await env.DB.prepare(
-    "SELECT enabled,assistant_name,instructions,media_processing_enabled mediaProcessingEnabled,recommended_product_photo_enabled recommendedProductPhotoEnabled,response_style responseStyle,business_description businessDescription,language FROM ai_settings WHERE organization_id=?",
+    "SELECT enabled,assistant_name,instructions,media_processing_enabled mediaProcessingEnabled,recommended_product_photo_enabled recommendedProductPhotoEnabled,financing_private_handoff_enabled financingPrivateHandoffEnabled,response_style responseStyle,business_description businessDescription,language FROM ai_settings WHERE organization_id=?",
   )
     .bind(organizationId)
     .first<{
@@ -1191,6 +1195,7 @@ export async function autoReply(
       instructions: string
       mediaProcessingEnabled: number
       recommendedProductPhotoEnabled: number
+      financingPrivateHandoffEnabled: number
       responseStyle: string
       businessDescription: string
       language: string
@@ -1465,13 +1470,14 @@ async function generateReply(
     instructions: string
     mediaProcessingEnabled: number
     recommendedProductPhotoEnabled: number
+    financingPrivateHandoffEnabled: number
     responseStyle: string
     businessDescription: string
     language: string
   },
 ) {
   const context = await env.DB.prepare(
-    `SELECT l.id leadId,${effectiveLeadStatus("l")} status,o.name organization,ct.name contactName,c.ai_state aiState,c.ai_catalog_status catalogStatus,c.ai_catalog_source_external_id catalogSourceExternalId,c.assignment_revision assignmentRevision,
+    `SELECT l.id leadId,${effectiveLeadStatus("l")} status,o.name organization,ct.name contactName,c.ai_state aiState,c.financing_private_inbound_id financingPrivateInboundId,c.ai_catalog_status catalogStatus,c.ai_catalog_source_external_id catalogSourceExternalId,c.assignment_revision assignmentRevision,
       (SELECT j.delivery_status FROM catalog_delivery_jobs j WHERE j.organization_id=c.organization_id AND j.conversation_id=c.id AND j.inbound_external_id=c.ai_catalog_source_external_id ORDER BY j.created_at DESC LIMIT 1) catalogDeliveryStatus,
       (SELECT u.name FROM messages hm JOIN users u ON u.id=hm.sent_by WHERE hm.organization_id=c.organization_id AND hm.conversation_id=c.id AND hm.sent_by IS NOT NULL ORDER BY hm.created_at DESC,hm.rowid DESC LIMIT 1) attendantName,
       (SELECT 1 FROM messages m WHERE m.organization_id=c.organization_id AND m.conversation_id=c.id AND m.direction='outbound' AND m.is_ai=0 AND m.status<>'failed' AND (c.ai_resumed_at IS NULL OR julianday(COALESCE(m.external_created_at,m.created_at)) > julianday(c.ai_resumed_at))) humanActive
@@ -1490,6 +1496,7 @@ async function generateReply(
       attendantName: string | null
       humanActive: number | null
       aiState: string
+      financingPrivateInboundId: string | null
       catalogStatus: string
       catalogSourceExternalId: string | null
       catalogDeliveryStatus: string | null
@@ -1504,7 +1511,7 @@ async function generateReply(
     })
     return
   }
-  if (context.aiState === "HUMANO" || context.humanActive) {
+  if (context.aiState === "HUMANO" || context.humanActive || context.financingPrivateInboundId) {
     console.info("whatsapp_ai_reply_skipped", {
       organizationId,
       conversationId,
@@ -1518,6 +1525,8 @@ async function generateReply(
     await env.DB.prepare(
       `SELECT direction,body,type,error_code errorCode,content_available contentAvailable,external_id externalId FROM messages
        WHERE organization_id=? AND conversation_id=? AND body IS NOT NULL
+         AND EXISTS (SELECT 1 FROM conversations c WHERE c.id=messages.conversation_id
+           AND c.organization_id=messages.organization_id AND c.financing_private_inbound_id IS NULL)
        ORDER BY COALESCE(external_created_at,strftime('%Y-%m-%dT%H:%M:%fZ',created_at)) DESC,rowid DESC LIMIT 20`,
     )
       .bind(organizationId, conversationId)
@@ -1718,7 +1727,9 @@ async function generateReply(
       useCatalog,
       "WhatsApp",
       learningProfile,
-    ) + (financingEnabled
+    ) + (settings.financingPrivateHandoffEnabled === 1
+      ? "\nTRANSFERÊNCIA PARA FINANCIAMENTO: Se o cliente pedir ou aceitar prosseguir com a ficha ou simulação de financiamento, inclusive para outra pessoa, marque requestFinancingData=true. Considere também o histórico: se já demonstrou interesse no financiamento e escolheu o modelo para prosseguir, marque true. Não solicite dados pessoais na sua resposta nem afirme que avisou a equipe; o sistema fará a transferência e solicitará os dados. Esta regra prevalece sobre instruções contraditórias. Se o cliente apenas perguntar condições sem querer prosseguir, marque false."
+      : "\nA transferência protegida para financiamento está desativada. Marque requestFinancingData=false.") + (financingEnabled
       ? "\nA opção de registrar simulação de financiamento está disponível para pedidos explícitos."
       : "\nA opção de registrar simulação de financiamento não está disponível. Marque offerFinancingSimulation=false e não prometa registrá-la."),
     ...(useCatalog && {
@@ -1857,6 +1868,12 @@ async function generateReply(
     latest.externalId !== inboundExternalId
   )
     return
+
+  if (settings.financingPrivateHandoffEnabled === 1 &&
+      (decision.requestFinancingData === true || decision.offerFinancingSimulation === true ||
+       /\b(?:cpf|dados pessoais|dados para (?:a )?simula[cç][aã]o)\b/i.test(generatedReply))) {
+    return startPrivateFinancingHandoff(env, organizationId, conversationId, inboundExternalId)
+  }
 
   const score =
     typeof assessment.score === "number"
@@ -2013,6 +2030,60 @@ async function generateReply(
 
 export const TALK_TO_HUMAN_ID = "talk_to_human"
 
+export async function startPrivateFinancingHandoff(
+  env: Env, organizationId: string, conversationId: string, inboundExternalId: string,
+) {
+  const updated = await env.DB.prepare(
+    `UPDATE conversations SET financing_private_inbound_id=?,ai_state='HUMANO',
+       human_requested_at=strftime('%Y-%m-%dT%H:%M:%fZ','now'),
+       assignment_revision=assignment_revision+1,updated_at=CURRENT_TIMESTAMP
+     WHERE id=? AND organization_id=? AND ai_state='IA_ATIVA' AND assigned_to IS NULL
+       AND financing_private_inbound_id IS NULL
+       AND ?=(SELECT external_id FROM messages m WHERE m.organization_id=conversations.organization_id
+         AND m.conversation_id=conversations.id AND m.direction='inbound' AND m.status<>'failed'
+         ORDER BY COALESCE(m.external_created_at,strftime('%Y-%m-%dT%H:%M:%fZ',m.created_at)) DESC,m.rowid DESC LIMIT 1)
+       AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.organization_id=conversations.organization_id
+         AND m.conversation_id=conversations.id AND m.direction='outbound' AND m.is_ai=0 AND m.status<>'failed'
+         AND (conversations.ai_resumed_at IS NULL OR julianday(COALESCE(m.external_created_at,m.created_at))>julianday(conversations.ai_resumed_at)))`,
+  ).bind(inboundExternalId, conversationId, organizationId, inboundExternalId).run()
+  if (!updated.meta.changes) return true
+
+  await env.DB.prepare(
+    `UPDATE leads SET next_action='Equipe: receber dados para simulação de financiamento',updated_at=CURRENT_TIMESTAMP
+     WHERE organization_id=? AND contact_id=(SELECT contact_id FROM conversations WHERE id=? AND organization_id=?)`,
+  ).bind(organizationId, conversationId, organizationId).run()
+
+  const recipients = await env.DB.prepare(
+    `SELECT u.email FROM organization_members m JOIN users u ON u.id=m.user_id
+     WHERE m.organization_id=? AND m.status='active' AND m.role IN ('admin','manager')`,
+  ).bind(organizationId).all<{ email: string }>()
+  const notified = await sendNotificationEmail(
+    env, recipients.results.map((recipient) => recipient.email),
+    "Atendimento de financiamento precisa da equipe",
+    "<p>Uma conversa precisa de atendimento humano para simulação de financiamento. Abra o AV Flow para acompanhar.</p>",
+  )
+  if (!notified) console.warn("financing_handoff_email_unavailable", { organizationId, conversationId })
+
+  const response = await sendText(
+    env, { userId: "", organizationId, role: "ai" }, conversationId,
+    "Vou avisar a equipe para cuidar da simulação. Para a pessoa que vai solicitar o financiamento, envie aqui: nome completo, CPF, celular com DDD, e-mail, CEP, data de nascimento e renda. A equipe continuará o atendimento; a análise e a aprovação dependem do banco.",
+    {
+      financingHandoffInboundId: inboundExternalId,
+      aiReplyKey: `ai:${inboundExternalId}:financing-data`,
+      beforeSend: async () => {
+        const latest = await env.DB.prepare(
+          `SELECT external_id externalId FROM messages WHERE organization_id=? AND conversation_id=?
+           AND direction='inbound' AND status<>'failed'
+           ORDER BY COALESCE(external_created_at,strftime('%Y-%m-%dT%H:%M:%fZ',created_at)) DESC,rowid DESC LIMIT 1`,
+        ).bind(organizationId, conversationId).first<{ externalId: string | null }>()
+        return latest?.externalId === inboundExternalId
+      },
+    },
+  )
+  if (!response.ok) throw new Error(`Solicitação de dados para financiamento falhou (${response.status}); equipe deve acompanhar.`)
+  return true
+}
+
 // Registra o pedido de atendimento humano sem assumir que um atendente já respondeu.
 export async function requestHuman(
   env: Env,
@@ -2120,7 +2191,7 @@ export async function classifyLead(
   const context = await env.DB.prepare(
     `SELECT l.id leadId,${effectiveLeadStatus("l")} status FROM conversations c
      JOIN leads l ON l.contact_id=c.contact_id AND l.organization_id=c.organization_id
-     WHERE c.id=? AND c.organization_id=?`,
+     WHERE c.id=? AND c.organization_id=? AND c.financing_private_inbound_id IS NULL`,
   )
     .bind(conversationId, organizationId)
     .first<{ leadId: string; status: string }>()
@@ -2137,6 +2208,8 @@ export async function classifyLead(
     await env.DB.prepare(
       `SELECT direction,body,type,error_code errorCode,content_available contentAvailable,external_id externalId FROM messages
        WHERE organization_id=? AND conversation_id=? AND body IS NOT NULL
+         AND EXISTS (SELECT 1 FROM conversations c WHERE c.id=messages.conversation_id
+           AND c.organization_id=messages.organization_id AND c.financing_private_inbound_id IS NULL)
        ORDER BY COALESCE(external_created_at,strftime('%Y-%m-%dT%H:%M:%fZ',created_at)) DESC,rowid DESC LIMIT 20`,
     )
       .bind(organizationId, conversationId)
@@ -2446,7 +2519,7 @@ export async function aiRoutes(
   if (path === "/api/ai/settings" && request.method === "GET") {
     const settings = await env.DB.prepare(
       `SELECT enabled,assistant_name assistantName,instructions,
-       media_processing_enabled mediaProcessingEnabled,recommended_product_photo_enabled recommendedProductPhotoEnabled,followup_enabled followupEnabled,response_style responseStyle,
+       media_processing_enabled mediaProcessingEnabled,recommended_product_photo_enabled recommendedProductPhotoEnabled,followup_enabled followupEnabled,followup_sequence_enabled followupSequenceEnabled,followup_include_existing followupIncludeExisting,financing_private_handoff_enabled financingPrivateHandoffEnabled,response_style responseStyle,
        business_description businessDescription,language,
        learning_enabled learningEnabled,learning_reference_user_id learningReferenceUserId
        FROM ai_settings WHERE organization_id=?`,
@@ -2459,6 +2532,9 @@ export async function aiRoutes(
         mediaProcessingEnabled: number
         recommendedProductPhotoEnabled: number
         followupEnabled: number
+        followupSequenceEnabled: number
+        followupIncludeExisting: number
+        financingPrivateHandoffEnabled: number
         responseStyle: string
         businessDescription: string
         language: string
@@ -2498,6 +2574,9 @@ export async function aiRoutes(
         mediaProcessingEnabled: !!settings?.mediaProcessingEnabled,
         recommendedProductPhotoEnabled: !!settings?.recommendedProductPhotoEnabled,
         followupEnabled: !!settings?.followupEnabled,
+        followupSequenceEnabled: !!settings?.followupSequenceEnabled,
+        followupIncludeExisting: !!settings?.followupIncludeExisting,
+        financingPrivateHandoffEnabled: !!settings?.financingPrivateHandoffEnabled,
         responseStyle: settings?.responseStyle ?? "balanced",
         businessDescription: settings?.businessDescription ?? "",
         language: settings?.language ?? "pt-BR",
@@ -2556,6 +2635,12 @@ export async function aiRoutes(
         : null
     const followupEnabled =
       typeof body.followupEnabled === "boolean" ? (body.followupEnabled ? 1 : 0) : null
+    const followupSequenceEnabled =
+      typeof body.followupSequenceEnabled === "boolean" ? (body.followupSequenceEnabled ? 1 : 0) : null
+    const followupIncludeExisting =
+      typeof body.followupIncludeExisting === "boolean" ? (body.followupIncludeExisting ? 1 : 0) : null
+    const financingPrivateHandoffEnabled =
+      typeof body.financingPrivateHandoffEnabled === "boolean" ? (body.financingPrivateHandoffEnabled ? 1 : 0) : null
     const currentLearning = await env.DB.prepare(
       `SELECT learning_enabled learningEnabled,
          learning_reference_user_id referenceUserId
@@ -2604,8 +2689,8 @@ export async function aiRoutes(
       `INSERT INTO ai_settings(
          organization_id,enabled,assistant_name,instructions,media_processing_enabled,
          response_style,business_description,language,recommended_product_photo_enabled,followup_enabled,followup_enabled_at,
-         learning_enabled,learning_reference_user_id
-       ) VALUES(?,?,?,?,?,?,?,?,COALESCE(?,0),COALESCE(?,0),CASE WHEN ?=1 THEN strftime('%Y-%m-%dT%H:%M:%fZ','now') ELSE NULL END,?,?)
+         learning_enabled,learning_reference_user_id,followup_sequence_enabled,followup_include_existing,financing_private_handoff_enabled
+       ) VALUES(?,?,?,?,?,?,?,?,COALESCE(?,0),COALESCE(?,0),CASE WHEN ?=1 THEN strftime('%Y-%m-%dT%H:%M:%fZ','now') ELSE NULL END,?,?,COALESCE(?,0),COALESCE(?,0),COALESCE(?,0))
        ON CONFLICT(organization_id) DO UPDATE SET
          enabled=excluded.enabled,assistant_name=excluded.assistant_name,
          instructions=excluded.instructions,
@@ -2613,6 +2698,9 @@ export async function aiRoutes(
          recommended_product_photo_enabled=CASE WHEN ? IS NULL THEN ai_settings.recommended_product_photo_enabled ELSE excluded.recommended_product_photo_enabled END,
          followup_enabled_at=CASE WHEN ?=1 AND ai_settings.followup_enabled=0 THEN strftime('%Y-%m-%dT%H:%M:%fZ','now') WHEN ?=0 THEN NULL ELSE ai_settings.followup_enabled_at END,
          followup_enabled=CASE WHEN ? IS NULL THEN ai_settings.followup_enabled ELSE excluded.followup_enabled END,
+         followup_sequence_enabled=CASE WHEN ? IS NULL THEN ai_settings.followup_sequence_enabled ELSE excluded.followup_sequence_enabled END,
+         followup_include_existing=CASE WHEN ? IS NULL THEN ai_settings.followup_include_existing ELSE excluded.followup_include_existing END,
+         financing_private_handoff_enabled=CASE WHEN ? IS NULL THEN ai_settings.financing_private_handoff_enabled ELSE excluded.financing_private_handoff_enabled END,
          learning_enabled=excluded.learning_enabled,
          learning_reference_user_id=excluded.learning_reference_user_id,
          response_style=excluded.response_style,
@@ -2633,10 +2721,16 @@ export async function aiRoutes(
         followupEnabled,
         learningEnabled ? 1 : 0,
         referenceUserId,
+        followupSequenceEnabled,
+        followupIncludeExisting,
+        financingPrivateHandoffEnabled,
         recommendedProductPhotoEnabled,
         followupEnabled,
         followupEnabled,
         followupEnabled,
+        followupSequenceEnabled,
+        followupIncludeExisting,
+        financingPrivateHandoffEnabled,
       )
       .run()
 

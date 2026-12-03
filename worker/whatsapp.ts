@@ -1,6 +1,6 @@
 import type { Env, Session } from "./index"
 
-import { autoReply, classifyLead, requestHuman, TALK_TO_HUMAN_ID } from "./ai"
+import { autoReply, classifyLead, requestHuman, startPrivateFinancingHandoff, TALK_TO_HUMAN_ID } from "./ai"
 
 import { effectiveLeadStatus } from "./lead-status"
 
@@ -1553,9 +1553,29 @@ export async function processWhatsAppJob(env: Env, jobId: string) {
       attempt: job.attempts,
     })
 
+    const protectedConversation = await env.DB.prepare(
+      "SELECT financing_private_inbound_id privateInboundId FROM conversations WHERE id=? AND organization_id=?",
+    ).bind(job.conversationId, job.organizationId).first<{ privateInboundId: string | null }>()
+    if (protectedConversation?.privateInboundId) {
+      await env.DB.prepare(
+        "UPDATE whatsapp_processing_jobs SET status='completed',locked_until=NULL,error_summary=NULL,updated_at=CURRENT_TIMESTAMP WHERE id=? AND status='processing'",
+      ).bind(jobId).run()
+      return
+    }
+
     await applyPriorityForm(env, job.organizationId, job.conversationId, job.inboundExternalId)
 
     if (await registerFinancingRequest(env, job.organizationId, job.conversationId, job.inboundExternalId)) {
+      const settings = await env.DB.prepare(
+        "SELECT financing_private_handoff_enabled enabled FROM ai_settings WHERE organization_id=?",
+      ).bind(job.organizationId).first<{ enabled: number }>()
+      if (settings?.enabled === 1) {
+        await startPrivateFinancingHandoff(env, job.organizationId, job.conversationId, job.inboundExternalId)
+        await env.DB.prepare(
+          "UPDATE whatsapp_processing_jobs SET status='completed',locked_until=NULL,error_summary=NULL,updated_at=CURRENT_TIMESTAMP WHERE id=? AND status='processing'",
+        ).bind(jobId).run()
+        return
+      }
       const sent = await sendText(
         env, { userId: "", organizationId: job.organizationId, role: "ai" },
         job.conversationId,
@@ -3470,11 +3490,12 @@ async function aiAssignmentValid(
   organizationId: string,
 
   conversationId: string,
+  financingHandoffInboundId?: string,
 ) {
   if (role !== "ai") return true
 
   const row = await env.DB.prepare(
-    `SELECT c.ai_state aiState,
+    `SELECT c.ai_state aiState,c.assigned_to assignedTo,c.financing_private_inbound_id financingPrivateInboundId,
        EXISTS(
          SELECT 1 FROM messages m
          WHERE m.organization_id=c.organization_id
@@ -3493,9 +3514,12 @@ async function aiAssignmentValid(
 
     .bind(conversationId, organizationId)
 
-    .first<{ aiState: string; humanActive: number }>()
+    .first<{ aiState: string; assignedTo: string | null; humanActive: number; financingPrivateInboundId: string | null }>()
 
-  return !!row && row.aiState === "IA_ATIVA" && !row.humanActive
+  if (!row || row.humanActive) return false
+  if (financingHandoffInboundId)
+    return row.aiState === "HUMANO" && !row.assignedTo && row.financingPrivateInboundId === financingHandoffInboundId
+  return row.aiState === "IA_ATIVA" && !row.financingPrivateInboundId
 }
 
 async function existingAiReply(
@@ -3936,6 +3960,7 @@ export async function sendText(
     assignmentRevision?: number
 
     aiReplyKey?: string
+    financingHandoffInboundId?: string
 
     beforeSend?: (messageId: string) => Promise<boolean>
 
@@ -3948,6 +3973,10 @@ export async function sendText(
   if (options.beforeSend && auth.role !== "ai")
     return json({ error: "Verificação reservada à IA." }, 403)
 
+  if (options.financingHandoffInboundId &&
+      (auth.role !== "ai" || options.aiReplyKey !== `ai:${options.financingHandoffInboundId}:financing-data`))
+    return json({ error: "Envio de coleta reservado à IA." }, 403)
+
   if (
     !(await aiAssignmentValid(
       env,
@@ -3957,6 +3986,7 @@ export async function sendText(
       auth.organizationId,
 
       conversationId,
+      options.financingHandoffInboundId,
     ))
   )
     return json({ error: "A conversa foi atribuída a outra pessoa." }, 409)
@@ -4104,6 +4134,7 @@ export async function sendText(
         auth.organizationId,
 
         conversationId,
+        options.financingHandoffInboundId,
       ))
     )
       return fail(
@@ -4744,25 +4775,28 @@ export async function whatsappRoutes(
     }
 
     const current = await env.DB.prepare(
-      "SELECT assigned_to assignedTo FROM conversations WHERE id=? AND organization_id=?",
+      "SELECT assigned_to assignedTo,financing_private_inbound_id privateInboundId FROM conversations WHERE id=? AND organization_id=?",
     )
 
       .bind(conversationId, org)
 
-      .first<{ assignedTo: string | null }>()
+      .first<{ assignedTo: string | null; privateInboundId: string | null }>()
 
     if (!current) return json({ error: "Conversa não encontrada." }, 404)
+
+    if (body.assignedTo === null && current.privateInboundId)
+      return json({ error: "Esta conversa contém coleta protegida de financiamento e não pode ser devolvida à IA." }, 409)
 
     if (current.assignedTo === body.assignedTo && body.assignedTo !== null)
       return json({ ok: true })
 
-    await env.DB.batch([
+    const assignmentResult = await env.DB.batch([
       env.DB.prepare(
         `UPDATE conversations SET assigned_to=?,ai_state=CASE WHEN ? IS NULL THEN 'IA_ATIVA' ELSE ai_state END,
          assignment_revision=assignment_revision+1,
          ai_resumed_at=CASE WHEN ? IS NULL THEN strftime('%Y-%m-%dT%H:%M:%fZ','now') ELSE ai_resumed_at END,
          human_requested_at=CASE WHEN ? IS NULL THEN NULL ELSE human_requested_at END,updated_at=CURRENT_TIMESTAMP
-         WHERE id=? AND organization_id=?`,
+         WHERE id=? AND organization_id=? AND (? IS NOT NULL OR financing_private_inbound_id IS NULL)`,
       ).bind(
         body.assignedTo,
 
@@ -4775,17 +4809,21 @@ export async function whatsappRoutes(
         conversationId,
 
         org,
+        body.assignedTo,
       ),
 
       ...(body.assignedTo === null
         ? [
             env.DB.prepare(
         `UPDATE leads SET ai_handoff_at=NULL,updated_at=CURRENT_TIMESTAMP
-         WHERE organization_id=? AND contact_id=(SELECT contact_id FROM conversations WHERE id=? AND organization_id=?)`,
+         WHERE organization_id=? AND contact_id=(SELECT contact_id FROM conversations WHERE id=? AND organization_id=? AND financing_private_inbound_id IS NULL)`,
             ).bind(org, conversationId, org),
           ]
         : []),
     ])
+
+    if (!assignmentResult[0]?.meta.changes)
+      return json({ error: "Esta conversa contém coleta protegida de financiamento e não pode ser devolvida à IA." }, 409)
 
     if (body.assignedTo === null) {
       const aiSettings = await env.DB.prepare(

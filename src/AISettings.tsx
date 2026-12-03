@@ -3,7 +3,7 @@ import { Bot, FileText, Trash2, Upload } from "lucide-react";
 import { api, errorMessage } from "./api";
 
 type Doc = { id: string; name: string; size: number; sourceType: string; sourceUrl: string | null; question: string | null; answer: string | null; createdAt: string };
-type Settings = { enabled: boolean; assistantName: string; instructions: string; mediaProcessingEnabled: boolean; recommendedProductPhotoEnabled: boolean; followupEnabled: boolean; responseStyle: string; businessDescription: string; language: string; learningEnabled: boolean; learningReferenceUserId: string | null };
+type Settings = { enabled: boolean; assistantName: string; instructions: string; mediaProcessingEnabled: boolean; recommendedProductPhotoEnabled: boolean; followupEnabled: boolean; followupSequenceEnabled: boolean; followupIncludeExisting: boolean; financingPrivateHandoffEnabled: boolean; responseStyle: string; businessDescription: string; language: string; learningEnabled: boolean; learningReferenceUserId: string | null };
 type LearningReference = { id: string; name: string; status: string };
 type Learning = { profile: string; learnedSamples: number; lastLearnedAt: string | null };
 
@@ -56,6 +56,9 @@ export default function AISettings({ canEdit }: { canEdit: boolean }) {
           mediaProcessingEnabled: form.get("mediaProcessingEnabled") === "on",
           recommendedProductPhotoEnabled: form.get("recommendedProductPhotoEnabled") === "on",
           followupEnabled: form.get("followupEnabled") === "on",
+          followupSequenceEnabled: form.get("followupSequenceEnabled") === "on",
+          followupIncludeExisting: form.get("followupIncludeExisting") === "on",
+          financingPrivateHandoffEnabled: form.get("financingPrivateHandoffEnabled") === "on",
           learningEnabled: form.get("learningEnabled") === "on",
           learningReferenceUserId: form.get("learningReferenceUserId") || null,
           responseStyle: form.get("responseStyle"),
@@ -213,7 +216,28 @@ export default function AISettings({ canEdit }: { canEdit: boolean }) {
             <input type="checkbox" name="followupEnabled" defaultChecked={settings.followupEnabled} disabled={!canEdit} />
             Retomar conversas automaticamente após 15 minutos
           </span>
-          <small className="muted">Uma tentativa por pausa, até três por conversa, apenas após novas interações. Ignora atendimentos encerrados, solicitações à equipe e recusas identificadas. Sujeito à janela do WhatsApp e a custos da IA.</small>
+          <small className="muted">Sem a sequência abaixo, é uma tentativa por pausa, até três por conversa. Ignora atendimentos encerrados, solicitações à equipe e recusas identificadas. Sujeito à janela do WhatsApp e a custos da IA.</small>
+        </label>
+        <label>
+          <span>
+            <input type="checkbox" name="followupSequenceEnabled" defaultChecked={settings.followupSequenceEnabled} disabled={!canEdit} />
+            Usar sequência de até quatro retomadas por pausa
+          </span>
+          <small className="muted">Após 15 minutos, mais duas tentativas com 30 minutos entre elas e uma última 23 horas após a mensagem do cliente. A IA pode decidir não enviar; falhas interrompem a sequência.</small>
+        </label>
+        <label>
+          <span>
+            <input type="checkbox" name="followupIncludeExisting" defaultChecked={settings.followupIncludeExisting} disabled={!canEdit} />
+            Incluir conversas atuais elegíveis na sequência
+          </span>
+          <small className="muted">Pode iniciar retomadas em conversas anteriores à ativação, respeitando a janela de 24 horas e as regras de segurança.</small>
+        </label>
+        <label>
+          <span>
+            <input type="checkbox" name="financingPrivateHandoffEnabled" defaultChecked={settings.financingPrivateHandoffEnabled} disabled={!canEdit} />
+            Transferir à equipe antes de solicitar dados de financiamento
+          </span>
+          <small className="muted">O assistente pausa e avisa a equipe antes de pedir os dados no WhatsApp. A conversa protegida não poderá ser devolvida à IA; as mensagens continuam disponíveis à equipe no CRM.</small>
         </label>
         <label>
           <span>
