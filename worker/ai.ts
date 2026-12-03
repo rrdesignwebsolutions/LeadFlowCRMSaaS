@@ -807,6 +807,7 @@ type Decision = {
   recommendedModel: string | null
   videoModel: string | null
   videoExplicitRequest: boolean
+  sendCatalogForReview: boolean
   handoff: boolean
   offerSalesperson: boolean
   offerFinancingSimulation: boolean
@@ -836,6 +837,7 @@ const decisionSchema = {
     recommendedModel: nullableString,
     videoModel: nullableString,
     videoExplicitRequest: { type: "boolean" },
+    sendCatalogForReview: { type: "boolean" },
     handoff: { type: "boolean" },
     offerSalesperson: { type: "boolean" },
     offerFinancingSimulation: { type: "boolean" },
@@ -876,7 +878,7 @@ const decisionSchema = {
       ],
     },
   },
-  required: ["reply", "recommendedModel", "videoModel", "videoExplicitRequest", "handoff", "offerSalesperson", "offerFinancingSimulation", "financingNameClean", "financingGoodScore", "lead"],
+  required: ["reply", "recommendedModel", "videoModel", "videoExplicitRequest", "sendCatalogForReview", "handoff", "offerSalesperson", "offerFinancingSimulation", "financingNameClean", "financingGoodScore", "lead"],
 }
 const clip = (value: unknown, max: number) =>
   typeof value === "string" && value.trim() ? value.trim().slice(0, max) : null
@@ -938,6 +940,7 @@ const CATALOG_RULES = `CATÁLOGO (ferramentas)
 - Se o cliente pedir um modelo não autorizado ou fora do catálogo, diga que precisa consultar a equipe comercial e marque handoff=true.
 - Não repita fotos já enviadas na conversa sem o cliente pedir.
 - Se a última mensagem perguntar sobre um único modelo específico, preencha videoModel com o nome ou modelo exato do produto autorizado no catálogo; use o contexto para pedidos como "e a autonomia dele?". Para comparação de vários modelos, dúvidas gerais ou produto incerto, use null. Não confunda o modelo PIX com pagamento Pix.
+- Marque sendCatalogForReview=true quando o cliente estiver pesquisando, escolhendo ou comparando modelos e o catálogo ainda não tiver sido enviado ou colocado em envio. Isso inclui um atendimento de financiamento em que a pessoa confirma os critérios e ainda está escolhendo a scooter. Não marque para uma dúvida sem interesse em conhecer modelos. O sistema enfileira o catálogo após sua decisão; não afirme na resposta que foi enviado nem prometa enviá-lo, pois o sistema informará o resultado.
 - Marque videoExplicitRequest=true somente se a última mensagem pedir explicitamente o vídeo daquele modelo. O sistema verifica se há vídeo e pode enfileirá-lo automaticamente; não prometa ou afirme na resposta que o vídeo foi enviado ou recebido.
 `
 
@@ -1760,7 +1763,7 @@ async function generateReply(
                   : context.catalogStatus === "ENVIANDO"
                     ? "O catálogo ainda está sendo enviado; não afirme que foi enviado. Responda à pergunta atual normalmente."
                     : menuWorkflowActive
-                      ? "O catálogo é enviado apenas quando o cliente solicitar ou selecionar modelos."
+                      ? "O menu inicial não envia o catálogo automaticamente; ele pode ser enviado quando o cliente solicitar ou estiver escolhendo modelos."
                       : "Ainda não houve envio inicial do catálogo.")
             }${workflowOutcome.sentMessage && workflowOutcome.continueAfterSend
               ? "\n\nO menu de boas-vindas já foi enviado nesta interação. Não repita a saudação nem o menu; responda diretamente à mensagem inicial do cliente."
@@ -1873,8 +1876,37 @@ async function generateReply(
     .first()
   if (!stillAssignedToAi) return true
 
+  let catalogForReviewQueued = false
+  if (useCatalog && !usedFallbackReply && decision.sendCatalogForReview === true) {
+    const currentCatalog = await env.DB.prepare(
+      "SELECT ai_catalog_status status FROM conversations WHERE id=? AND organization_id=?",
+    ).bind(conversationId, organizationId).first<{ status: string }>()
+    if (currentCatalog?.status === "PENDENTE") {
+      const result = await sendCatalog(
+        env, { userId: "", organizationId, role: "ai" }, conversationId, null, toolState,
+      )
+      if (result.status === "ENVIANDO" && !result.erro) {
+        catalogForReviewQueued = true
+        reply += "\n\nVou enviar nosso catálogo para você analisar os modelos. 😊"
+      } else if (result.status === "ENVIADO" && !result.erro) {
+        catalogForReviewQueued = true
+      } else {
+        console.error("whatsapp_ai_catalog_review_failed", {
+          organizationId, conversationId, reason: result.erro ?? result.status,
+        })
+        reply += "\n\nNão consegui preparar o catálogo agora. Vou pedir ajuda à equipe."
+        await requestHuman(env, organizationId, conversationId, false)
+      }
+    } else if (currentCatalog?.status === "FALHOU") {
+      reply += "\n\nNão consegui preparar o catálogo anteriormente. Vou pedir ajuda à equipe."
+      await requestHuman(env, organizationId, conversationId, false)
+    } else if (!currentCatalog) {
+      throw new Error("Não foi possível verificar o estado do catálogo.")
+    }
+  }
+
   let productPhotoFailed = false
-  if (useCatalog && settings.recommendedProductPhotoEnabled === 1 && !usedFallbackReply && typeof decision.recommendedModel === "string" && decision.recommendedModel.trim()) {
+  if (useCatalog && !catalogForReviewQueued && settings.recommendedProductPhotoEnabled === 1 && !usedFallbackReply && typeof decision.recommendedModel === "string" && decision.recommendedModel.trim()) {
     const result = await runCatalogTool(
       env, organizationId, conversationId, "enviarFotoProdutoRecomendado",
       { busca: decision.recommendedModel.trim(), quantidade: 1 }, toolState,

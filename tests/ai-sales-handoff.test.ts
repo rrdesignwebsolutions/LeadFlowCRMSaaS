@@ -10,6 +10,7 @@ import {
   sendCatalog,
 } from "../worker/catalog"
 import { sendFile, sendText } from "../worker/whatsapp"
+import { hasActiveMenuWorkflow } from "../worker/workflows"
 
 vi.mock("../worker/whatsapp", () => ({
   sendText: vi.fn(async () => new Response(null, { status: 200 })),
@@ -36,11 +37,17 @@ vi.mock("../worker/verification", () => ({
   sendNotificationEmail: vi.fn(async () => {}),
 }))
 
+vi.mock("../worker/workflows", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../worker/workflows")>(),
+  hasActiveMenuWorkflow: vi.fn(async () => false),
+}))
+
 type TestDecision = {
   reply: string
   recommendedModel?: string | null
   videoModel?: string | null
   videoExplicitRequest?: boolean
+  sendCatalogForReview?: boolean
   handoff: boolean
   offerSalesperson: boolean
   lead: {
@@ -93,6 +100,7 @@ function setup(
             return options.catalogJobStatus
               ? { status: options.catalogJobStatus }
               : null
+          if (sql.includes("SELECT ai_catalog_status status FROM conversations")) return { status: options.catalogStatus ?? "ENVIADO" }
           if (sql.includes("SELECT 1 x FROM conversations")) return options.takenOver ? { x: 1 } : null
           if (sql.includes("SELECT direction,external_id externalId")) return { direction: "inbound", externalId: "latest" }
           if (sql.startsWith("SELECT 1 FROM conversations")) return { ok: 1 }
@@ -150,6 +158,7 @@ afterEach(() => {
   vi.unstubAllGlobals()
   vi.mocked(catalogEnabled).mockResolvedValue(false)
   vi.mocked(processPendingCatalogDeliveries).mockResolvedValue(undefined)
+  vi.mocked(hasActiveMenuWorkflow).mockResolvedValue(false)
   vi.mocked(sendCatalog).mockResolvedValue({
     enviadas: 0,
     erro: null,
@@ -160,6 +169,54 @@ afterEach(() => {
 })
 
 describe("oferta de vendedor pela IA", () => {
+  it("enfileira o catálogo pendente para análise após a qualificação, sem outra saudação", async () => {
+    vi.mocked(catalogEnabled).mockResolvedValue(true)
+    vi.mocked(hasActiveMenuWorkflow).mockResolvedValue(true)
+    const { env, fetchMock } = setup(decision({
+      reply: "A aprovação depende da análise do banco.",
+      sendCatalogForReview: true,
+    }), 2, { catalogStatus: "PENDENTE" })
+
+    await autoReply(env, "org", "conversation", "latest")
+
+    expect(sendCatalog).toHaveBeenCalledOnce()
+    expect(sendCatalog).toHaveBeenCalledWith(env, expect.objectContaining({ organizationId: "org" }), "conversation", null, expect.objectContaining({ inboundExternalId: "latest" }))
+    expect(sendText).toHaveBeenCalledOnce()
+    expect(vi.mocked(sendText).mock.calls[0]?.[3]).toContain("catálogo para você analisar")
+    const request = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body))
+    expect(request.instructions).toContain("financiamento em que a pessoa confirma os critérios")
+    expect(request.text.format.schema.required).toContain("sendCatalogForReview")
+  })
+
+  it.each(["ENVIADO", "ENVIANDO"])("não reenvia catálogo %s", async (catalogStatus) => {
+    vi.mocked(catalogEnabled).mockResolvedValue(true)
+    vi.mocked(hasActiveMenuWorkflow).mockResolvedValue(true)
+    const { env } = setup(decision({ sendCatalogForReview: true }), 2, { catalogStatus })
+    await autoReply(env, "org", "conversation", "latest")
+    expect(sendCatalog).not.toHaveBeenCalled()
+    expect(vi.mocked(sendText).mock.calls[0]?.[3]).toBe("Como posso ajudar?")
+  })
+
+  it("avisa o cliente e a equipe quando o catálogo não pode ser preparado", async () => {
+    vi.mocked(catalogEnabled).mockResolvedValue(true)
+    vi.mocked(hasActiveMenuWorkflow).mockResolvedValue(true)
+    vi.mocked(sendCatalog).mockResolvedValue({ enviadas: 0, erro: "Catálogo indisponível", status: "FALHOU" })
+    const { env, statements } = setup(decision({ sendCatalogForReview: true }), 2, { catalogStatus: "PENDENTE" })
+    await autoReply(env, "org", "conversation", "latest")
+    expect(vi.mocked(sendText).mock.calls[0]?.[3]).toContain("Não consegui preparar o catálogo")
+    expect(statements.some((sql) => sql.includes("UPDATE conversations SET human_requested_at"))).toBe(true)
+  })
+
+  it("não tenta novamente uma entrega anterior que falhou", async () => {
+    vi.mocked(catalogEnabled).mockResolvedValue(true)
+    vi.mocked(hasActiveMenuWorkflow).mockResolvedValue(true)
+    const { env, statements } = setup(decision({ sendCatalogForReview: true }), 2, { catalogStatus: "FALHOU" })
+    await autoReply(env, "org", "conversation", "latest")
+    expect(sendCatalog).not.toHaveBeenCalled()
+    expect(vi.mocked(sendText).mock.calls[0]?.[3]).toContain("Não consegui preparar o catálogo anteriormente")
+    expect(statements.some((sql) => sql.includes("UPDATE conversations SET human_requested_at"))).toBe(true)
+  })
+
   it("identifica o modelo pedido e enfileira o vídeo independentemente da foto automática", async () => {
     vi.mocked(catalogEnabled).mockResolvedValue(true)
     vi.mocked(queueProductVideo).mockResolvedValue("queued")
