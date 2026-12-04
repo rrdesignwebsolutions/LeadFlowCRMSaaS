@@ -137,7 +137,7 @@ function VideoUpload({ disabled, uploading, onSelect }: {
         if (file) onSelect(file);
       }} />
     <button type="button" className="button secondary" disabled={disabled} onClick={() => input.current?.click()}>
-      <Upload size={14} /> {uploading ? "Enviando vídeo..." : "Adicionar vídeo"}
+      <Upload size={14} /> {uploading ? "Preparando vídeo..." : "Adicionar vídeo"}
     </button>
   </>;
 }
@@ -205,16 +205,20 @@ export default function Catalog() {
       setVideoStatus({ productId: id, message: "Não foi possível ler o vídeo. Selecione o arquivo novamente.", error: true });
       return;
     }
-    if (file.size > 16 * 1024 * 1024) {
-      setVideoStatus({ productId: id, message: "O vídeo deve ter no máximo 16 MB. Exporte um arquivo menor no CapCut.", error: true });
-      return;
-    }
     setBusy(true);
     setError("");
-    setVideoStatus({ productId: id, message: "Enviando vídeo, aguarde...", error: false });
+    setVideoStatus({ productId: id, message: "Preparando vídeo no aparelho. Mantenha esta tela aberta...", error: false });
     try {
+      const { prepareCatalogVideo } = await import("./catalogVideo");
+      let previousProgress = -1;
+      const prepared = await prepareCatalogVideo(file, (progress) => {
+        if (progress === previousProgress) return;
+        previousProgress = progress;
+        setVideoStatus({ productId: id, message: `Convertendo vídeo: ${progress}%. Mantenha esta tela aberta.`, error: false });
+      });
+      setVideoStatus({ productId: id, message: "Enviando vídeo, aguarde...", error: false });
       const body = new FormData();
-      body.set("file", file);
+      body.set("file", prepared);
       const response = await fetch(`/api/catalog/products/${id}/video`, { method: "POST", body, credentials: "same-origin" });
       const data = await response.json().catch(() => ({})) as { error?: string };
       if (!response.ok) throw new Error(data.error ?? "Falha ao enviar o vídeo.");
@@ -296,7 +300,7 @@ export default function Catalog() {
               <VideoUpload disabled={busy} uploading={busy && videoStatus?.productId === p.id} onSelect={(file) => void uploadVideo(p.id, file)} />
             ))}
             {videoStatus?.productId === p.id && <p className={videoStatus.error ? "auth-error" : "muted"} role={videoStatus.error ? "alert" : "status"}>{videoStatus.message}</p>}
-            <small className="muted">Exporte em MP4 (H.264/AAC), até 16 MB. A IA envia uma vez por conversa e novamente se o cliente solicitar.</small>
+            <small className="muted">O vídeo é convertido no aparelho para até 16 MB. Mantenha esta tela aberta durante a preparação e o envio.</small>
           </div>
 
           {editing === p.id ? (

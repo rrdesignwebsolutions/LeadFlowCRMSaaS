@@ -1,0 +1,6 @@
+Mediabunny 1.66.5
+Copyright (c) Vanilagy and contributors.
+Licensed under the Mozilla Public License, version 2.0:
+https://www.mozilla.org/MPL/2.0/
+Unmodified corresponding source:
+https://registry.npmjs.org/mediabunny/-/mediabunny-1.66.5.tgz
