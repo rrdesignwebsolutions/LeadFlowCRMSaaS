@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type ChangeEvent, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type ChangeEvent, type FormEvent } from "react";
 import { Boxes, ChevronLeft, ChevronRight, Pencil, Trash2, Upload } from "lucide-react";
 import { api, errorMessage } from "./api";
 import { formatCentsInput, formatExistingCurrency } from "./currency";
@@ -124,6 +124,24 @@ function ProductForm({ product, busy, onSubmit, onCancel }: {
   );
 }
 
+function VideoUpload({ disabled, uploading, onSelect }: {
+  disabled: boolean; uploading: boolean; onSelect: (file: File) => void;
+}) {
+  const input = useRef<HTMLInputElement>(null);
+
+  return <>
+    <input ref={input} type="file" accept="video/*,.mp4,.mov" hidden disabled={disabled}
+      onChange={(event) => {
+        const file = event.currentTarget.files?.[0];
+        event.currentTarget.value = "";
+        if (file) onSelect(file);
+      }} />
+    <button type="button" className="button secondary" disabled={disabled} onClick={() => input.current?.click()}>
+      <Upload size={14} /> {uploading ? "Enviando vídeo..." : "Adicionar vídeo"}
+    </button>
+  </>;
+}
+
 export default function Catalog() {
   const [products, setProducts] = useState<Product[] | null>(null);
   const [canEdit, setCanEdit] = useState(false);
@@ -131,6 +149,7 @@ export default function Catalog() {
   const [editing, setEditing] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [videoStatus, setVideoStatus] = useState<{ productId: string; message: string; error: boolean } | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -180,18 +199,32 @@ export default function Catalog() {
     input.value = "";
   }
 
-  async function uploadVideo(id: string, event: ChangeEvent<HTMLInputElement>) {
-    const input = event.currentTarget;
-    const file = input.files?.[0];
-    if (!file) return;
-    await run(async () => {
+  async function uploadVideo(id: string, file: File) {
+    setVideoStatus(null);
+    if (!file.size) {
+      setVideoStatus({ productId: id, message: "Não foi possível ler o vídeo. Selecione o arquivo novamente.", error: true });
+      return;
+    }
+    if (file.size > 16 * 1024 * 1024) {
+      setVideoStatus({ productId: id, message: "O vídeo deve ter no máximo 16 MB. Exporte um arquivo menor no CapCut.", error: true });
+      return;
+    }
+    setBusy(true);
+    setError("");
+    setVideoStatus({ productId: id, message: "Enviando vídeo, aguarde...", error: false });
+    try {
       const body = new FormData();
       body.set("file", file);
       const response = await fetch(`/api/catalog/products/${id}/video`, { method: "POST", body, credentials: "same-origin" });
-      const data = await response.json() as { error?: string };
+      const data = await response.json().catch(() => ({})) as { error?: string };
       if (!response.ok) throw new Error(data.error ?? "Falha ao enviar o vídeo.");
-    });
-    input.value = "";
+      setVideoStatus({ productId: id, message: "Vídeo enviado com sucesso.", error: false });
+      await load();
+    } catch (e) {
+      setVideoStatus({ productId: id, message: errorMessage(e), error: true });
+    } finally {
+      setBusy(false);
+    }
   }
 
   if (!products) return error ? <p className="auth-error" role="alert">{error}</p> : null;
@@ -260,9 +293,10 @@ export default function Catalog() {
             {canEdit && storageReady && (p.video ? (
               <button type="button" className="button secondary" disabled={busy} onClick={() => confirm("Excluir o vídeo deste produto?") && void run(() => api(`/api/catalog/videos/${p.video!.id}`, { method: "DELETE" }))}><Trash2 size={14} /> Excluir vídeo</button>
             ) : (
-              <label className="button secondary"><Upload size={14} /> Adicionar vídeo<input type="file" accept="video/mp4" hidden disabled={busy} onChange={(e) => void uploadVideo(p.id, e)} /></label>
+              <VideoUpload disabled={busy} uploading={busy && videoStatus?.productId === p.id} onSelect={(file) => void uploadVideo(p.id, file)} />
             ))}
-            <small className="muted">MP4 (H.264/AAC), até 16 MB. A IA envia uma vez por conversa e novamente se o cliente solicitar.</small>
+            {videoStatus?.productId === p.id && <p className={videoStatus.error ? "auth-error" : "muted"} role={videoStatus.error ? "alert" : "status"}>{videoStatus.message}</p>}
+            <small className="muted">Exporte em MP4 (H.264/AAC), até 16 MB. A IA envia uma vez por conversa e novamente se o cliente solicitar.</small>
           </div>
 
           {editing === p.id ? (

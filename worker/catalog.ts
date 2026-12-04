@@ -610,9 +610,13 @@ export async function catalogRoutes(
     if (!(file instanceof File) || !file.size) return json({ error: "Selecione um vídeo." }, 400)
     if (file.size > MAX_VIDEO_BYTES) return json({ error: "O vídeo deve ter no máximo 16 MB." }, 413)
     const bytes = new Uint8Array(await file.arrayBuffer())
-    if (file.type !== "video/mp4" || bytes.length < 12 ||
-        String.fromCharCode(...bytes.slice(4, 8)) !== "ftyp")
-      return json({ error: "Use um vídeo MP4 compatível com WhatsApp (H.264 e áudio AAC)." }, 415)
+    const mime = file.type.toLowerCase()
+    const isMp4 = mime === "video/mp4" ||
+      ((!mime || mime === "application/octet-stream" || mime === "video/quicktime") && /\.mp4$/i.test(file.name))
+    if (!isMp4 || bytes.length < 12 ||
+        String.fromCharCode(...bytes.slice(4, 8)) !== "ftyp" ||
+        String.fromCharCode(...bytes.slice(8, 12)) === "qt  ")
+      return json({ error: "Formato não aceito. Exporte o vídeo em MP4 (H.264 e áudio AAC) no CapCut e tente novamente." }, 415)
     const id = uid()
     const key = `${org}/${videoUpload[1]}/video-${id}.mp4`
     await env.CATALOG.put(key, bytes, { httpMetadata: { contentType: "video/mp4" } })

@@ -236,6 +236,28 @@ describe("envio integral do catálogo aprovado", () => {
     db.close()
   })
 
+  it("aceita MP4 sem MIME informado pelo celular e mantém o limite de 16 MB", async () => {
+    const { db, env } = setup()
+    addProduct(db, "PIX", "org")
+    addProduct(db, "OUTRO", "org")
+    const auth = { userId: "user", organizationId: "org", role: "admin" } as Session
+    const upload = async (file: File, product = "PIX") => {
+      const body = new FormData()
+      body.set("file", file)
+      const request = new Request(`https://example.com/api/catalog/products/${product}/video`, { method: "POST", body })
+      return catalogRoutes(request, env, new URL(request.url), auth)
+    }
+    const mp4 = new Uint8Array(16 * 1024 * 1024)
+    mp4.set([0, 0, 0, 12, 102, 116, 121, 112, 105, 115, 111, 109])
+    expect((await upload(new File([mp4], "video.mov", { type: "video/quicktime" })))?.status).toBe(415)
+    const quicktime = Uint8Array.of(0, 0, 0, 12, 102, 116, 121, 112, 113, 116, 32, 32)
+    expect((await upload(new File([quicktime], "video.mp4", { type: "video/quicktime" })))?.status).toBe(415)
+    expect((await upload(new File([new Uint8Array(mp4.length + 1)], "video.mp4", { type: "application/octet-stream" })))?.status).toBe(413)
+    expect((await upload(new File([mp4.slice(0, 12)], "video.mp4", { type: "video/quicktime" }), "OUTRO"))?.status).toBe(201)
+    expect((await upload(new File([mp4], "VIDEO.MP4", { type: "application/octet-stream" })))?.status).toBe(201)
+    db.close()
+  })
+
   it("envia o vídeo uma vez por conversa e permite novo pedido explícito", async () => {
     const { db, env, files } = setup()
     addProduct(db, "PIX", "org")
