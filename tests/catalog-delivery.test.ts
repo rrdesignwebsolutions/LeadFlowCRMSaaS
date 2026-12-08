@@ -214,6 +214,66 @@ afterEach(() => {
 })
 
 describe("envio integral do catálogo aprovado", () => {
+  it("envia menus após o catálogo com todos os modelos autorizados, divididos em listas de dez", async () => {
+    const { db, env } = setup()
+    const definition = { nodes: [
+      { id: "trigger", type: "trigger", kind: "message_received", config: { catalogModelMenu: true } },
+      { id: "stop", type: "action", kind: "stop", config: {} },
+    ], edges: [{ id: "edge", source: "trigger", target: "stop" }] }
+    db.prepare("INSERT INTO workflows(id,organization_id,name,status,draft_json,published_json) VALUES('flow','org','Fluxo','active',?,?)")
+      .run(JSON.stringify(definition), JSON.stringify(definition))
+    for (let index = 1; index <= 11; index++) addProduct(db, `MODELO-${index}`, "org")
+    addProduct(db, "NAO-AUTORIZADO", "org", { authorized: 0 })
+    addProduct(db, "OUTRA-EMPRESA", "org-other")
+    const { textMock } = mockAcceptedMessages()
+    await queueCatalogDelivery(env, "org", "conv", "menu-inbound")
+    db.prepare("UPDATE catalog_products SET model='RENOMEADO' WHERE id='MODELO-1'").run()
+    await processPendingCatalogDeliveries(env, "org", "conv", 1)
+
+    const calls = textMock.mock.calls
+    const menus = calls.filter((call) => call[4]?.list)
+    expect(menus).toHaveLength(2)
+    expect(calls.slice(-2)).toEqual(menus)
+    const rows = menus.flatMap((call) => call[4]!.list!.rows)
+    expect(rows).toHaveLength(11)
+    expect(new Set(rows.map((row) => row.id)).size).toBe(11)
+    for (let index = 1; index <= 11; index++)
+      expect(rows.some((row) => row.title.includes(`MODELO-${index}`))).toBe(true)
+    expect(String(menus[0]![3])).toContain("digite o nome")
+    const beforeSend = menus[0]![4]!.beforeSend!
+    db.prepare("INSERT INTO messages(id,organization_id,conversation_id,external_id,direction,type,body,status) VALUES('inbound','org','conv','menu-inbound','inbound','text','catálogo','received')").run()
+    expect(await beforeSend("menu-message")).toBe(true)
+    db.prepare("INSERT INTO messages(id,organization_id,conversation_id,external_id,direction,type,body,status) VALUES('new','org','conv','new-inbound','inbound','text','quero outro','received')").run()
+    expect(await beforeSend("menu-message")).toBe(false)
+    expect(db.prepare("SELECT status FROM catalog_delivery_jobs").get()).toMatchObject({ status: "completed" })
+    db.close()
+  })
+
+  it("deixa a falha do menu explícita e não reenvia automaticamente um resultado incerto", async () => {
+    const { db, env } = setup()
+    const definition = { nodes: [
+      { id: "trigger", type: "trigger", kind: "message_received", config: { catalogModelMenu: true } },
+      { id: "stop", type: "action", kind: "stop", config: {} },
+    ], edges: [{ id: "edge", source: "trigger", target: "stop" }] }
+    db.prepare("INSERT INTO workflows(id,organization_id,name,status,draft_json,published_json) VALUES('flow','org','Fluxo','active',?,?)")
+      .run(JSON.stringify(definition), JSON.stringify(definition))
+    addProduct(db, "MODELO", "org")
+    const { textMock } = mockAcceptedMessages()
+    textMock.mockImplementation(async (_env, _auth, _conversation, _text, options) =>
+      options?.list ? new Response(JSON.stringify({ error: "Resultado incerto" }), { status: 502 })
+        : new Response(JSON.stringify({ messageId: "product-message" }), { status: 200 }),
+    )
+    await queueCatalogDelivery(env, "org", "conv", "failure-inbound")
+    await processPendingCatalogDeliveries(env, "org", "conv", 1)
+    expect(db.prepare("SELECT status,error_summary FROM catalog_delivery_jobs").get()).toMatchObject({
+      status: "needs_review", error_summary: "Menu de modelos: Resultado incerto",
+    })
+    expect(db.prepare("SELECT ai_catalog_status FROM conversations WHERE id='conv'").get()).toMatchObject({ ai_catalog_status: "FALHOU" })
+    await processPendingCatalogDeliveries(env, "org", "conv", 1)
+    expect(textMock.mock.calls.filter((call) => call[4]?.list)).toHaveLength(1)
+    db.close()
+  })
+
   it("cadastra um vídeo MP4 por produto com isolamento e validação", async () => {
     const { db, env, files } = setup()
     addProduct(db, "PIX", "org")
@@ -830,6 +890,34 @@ describe("envio integral do catálogo aprovado", () => {
 
     expect(fileMock.mock.calls[0]?.[3]).toMatchObject({ type: "image/png" })
 
+    db.close()
+  })
+})
+
+describe("menu de continuidade sem IA", () => {
+  it.each(["normal", "nova-mensagem", "humano", "bloqueado", "falha"])("só envia o menu depois do catálogo e respeita o estado: %s", async mode => {
+    const { db, env } = setup()
+    db.prepare("INSERT INTO workflows(id,organization_id,name,status,draft_json,published_json) VALUES('flow','org','Fluxo','active','{}','{}')").run()
+    db.prepare("INSERT INTO messages(id,organization_id,conversation_id,external_id,direction,type,body,status) VALUES('inbound','org','conv','start','inbound','text','catálogo','received')").run()
+    addProduct(db, "MODELO", "org")
+    addProduct(db, "OUTRA-EMPRESA", "org-other")
+    const { textMock } = mockAcceptedMessages()
+    const menu = { workflowId: "flow", text: "Como deseja continuar?", button: "Ver opções", rows: [{ id: "pagamento", title: "Pagamento" }] }
+    await queueCatalogDelivery(env, "org", "conv", "start", menu)
+    expect(textMock).not.toHaveBeenCalled()
+    expect(db.prepare("SELECT continuation_menu_json snapshot FROM catalog_delivery_jobs").get()).toMatchObject({ snapshot: JSON.stringify(menu) })
+    if (mode === "nova-mensagem") db.prepare("INSERT INTO messages(id,organization_id,conversation_id,external_id,direction,type,body,status) VALUES('new','org','conv','new','inbound','text','oi','received')").run()
+    if (mode === "humano") db.exec("UPDATE conversations SET ai_state='HUMANO'")
+    if (mode === "bloqueado") db.exec("UPDATE workflows SET status='blocked'")
+    if (mode === "falha") textMock.mockImplementation(async () => new Response(JSON.stringify({ error: "Falha de envio" }), { status: 400 }))
+    await processPendingCatalogDeliveries(env, "org", "conv", 1)
+    const menus = textMock.mock.calls.filter(call => call[4]?.list)
+    expect(menus).toHaveLength(mode === "normal" ? 1 : 0)
+    if (mode === "normal") {
+      expect(textMock.mock.calls.at(-1)?.[3]).toBe(menu.text)
+      expect(textMock.mock.calls[0]?.[3]).toContain("MODELO")
+      expect(db.prepare("SELECT status FROM catalog_delivery_jobs").get()).toMatchObject({ status: "completed" })
+    }
     db.close()
   })
 })

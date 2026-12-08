@@ -32,6 +32,11 @@ const eligibleSql = `
     ORDER BY m.created_at DESC,m.rowid DESC LIMIT 1
   )
   WHERE s.enabled=1 AND s.followup_enabled=1 AND s.followup_enabled_at IS NOT NULL
+    AND NOT EXISTS (
+      SELECT 1 FROM workflows w, json_each(CASE WHEN json_valid(w.published_json) THEN w.published_json ELSE '{"nodes":[]}' END, '$.nodes') n
+      WHERE w.organization_id=c.organization_id AND w.status='active'
+        AND json_extract(n.value,'$.type')='trigger' AND json_extract(n.value,'$.config.automationOnly')=1
+    )
     AND c.status='open' AND c.ai_state='IA_ATIVA' AND c.assigned_to IS NULL
     AND c.financing_private_inbound_id IS NULL
     AND c.human_requested_at IS NULL AND i.provider='meta_whatsapp' AND i.status='connected'

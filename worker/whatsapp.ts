@@ -5,6 +5,7 @@ import { autoReply, classifyLead, requestHuman, startPrivateFinancingHandoff, TA
 import { effectiveLeadStatus } from "./lead-status"
 
 import { executeInboundWorkflows } from "./workflows"
+import { runMenuAutomation } from "./menu-automation"
 
 import { applyPriorityForm } from "./priority-form"
 import { registerFinancingRequest } from "./financing-request"
@@ -871,8 +872,11 @@ async function handleInbound(
       jobId: null,
     }
 
-  const { type, body, errorCode, contentAvailable, referralJson, contextJson } =
+  const { type, body: originalBody, errorCode, contentAvailable, referralJson, contextJson } =
     describeMessage(m)
+  let body = originalBody
+  const selectedModelId = direction === "inbound" && m.interactive?.list_reply?.id?.startsWith("catalog-model-")
+    ? m.interactive.list_reply.id : null
 
   const metaUnavailable = type === "unsupported" && errorCode === "131060"
 
@@ -958,6 +962,18 @@ async function handleInbound(
 
   const variants = phoneVariants(waId)
 
+  if (selectedModelId) {
+    const option = await env.DB.prepare(
+      `SELECT o.label FROM catalog_model_menu_options o
+       JOIN catalog_delivery_jobs j ON j.id=o.delivery_job_id
+       JOIN conversations c ON c.id=j.conversation_id AND c.organization_id=j.organization_id
+       JOIN contacts ct ON ct.id=c.contact_id AND ct.organization_id=c.organization_id
+       WHERE o.choice_id=? AND j.organization_id=? AND c.integration_id=?
+         AND ct.phone_e164 IN (${variants.map(() => "?").join(",")})`,
+    ).bind(selectedModelId, org, integration.id, ...variants).first<{ label: string }>()
+    if (option) body = option.label
+  }
+
   const atSeconds = Number(m.timestamp)
 
   const at =
@@ -1006,11 +1022,14 @@ async function handleInbound(
     ).bind(profileName, org, ...variants),
 
     env.DB.prepare(
-      `INSERT OR IGNORE INTO leads(id,organization_id,contact_id,status)
-       SELECT ?,?,ct.id,'new' FROM contacts ct
+      `INSERT OR IGNORE INTO leads(id,organization_id,contact_id,status,source,source_method)
+       SELECT ?,?,ct.id,'new',?,? FROM contacts ct
        WHERE ct.organization_id=? AND ct.phone_e164 IN (${variants.map(() => "?").join(",")})
        LIMIT 1`,
-    ).bind(uid(), org, org, ...variants),
+    ).bind(uid(), org,
+      inbound && m.referral?.source_type === "ad" && !!m.referral.source_id ? "meta_ads" : "unknown",
+      inbound && m.referral?.source_type === "ad" && !!m.referral.source_id ? "automatic" : "unknown",
+      org, ...variants),
 
     env.DB.prepare(
       `INSERT OR IGNORE INTO conversations(id,organization_id,contact_id,integration_id,status,unread_count)
@@ -1564,6 +1583,12 @@ export async function processWhatsAppJob(env: Env, jobId: string) {
     }
 
     await applyPriorityForm(env, job.organizationId, job.conversationId, job.inboundExternalId)
+
+    if (await runMenuAutomation(env, job.organizationId, job.conversationId, job.inboundExternalId)) {
+      await env.DB.prepare("UPDATE whatsapp_processing_jobs SET status='completed',locked_until=NULL,error_summary=NULL,updated_at=CURRENT_TIMESTAMP WHERE id=? AND status='processing'")
+        .bind(jobId).run()
+      return
+    }
 
     if (await registerFinancingRequest(env, job.organizationId, job.conversationId, job.inboundExternalId)) {
       const settings = await env.DB.prepare(
@@ -3964,7 +3989,7 @@ export async function sendText(
 
     beforeSend?: (messageId: string) => Promise<boolean>
 
-    list?: { button: string; rows: Array<{ id: string; title: string }> }
+    list?: { button: string; rows: Array<{ id: string; title: string; description?: string }> }
   } = {},
 ) {
   if (options.aiReplyKey && auth.role !== "ai")
@@ -4003,7 +4028,8 @@ export async function sendText(
   if (options.list && (body.length > 1024 || !options.list.button.trim() ||
       options.list.button.length > 20 || options.list.rows.length < 1 ||
       options.list.rows.length > 10 || options.list.rows.some((row) =>
-        !/^[\w-]{1,60}$/.test(row.id) || !row.title.trim() || row.title.length > 24) ||
+        !/^[\w-]{1,200}$/.test(row.id) || !row.title.trim() || row.title.length > 24 ||
+        (row.description !== undefined && row.description.length > 72)) ||
       new Set(options.list.rows.map((row) => row.id)).size !== options.list.rows.length))
     return json({ error: "Menu interativo inválido." }, 400)
 

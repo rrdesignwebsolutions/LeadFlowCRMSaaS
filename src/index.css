@@ -800,6 +800,10 @@ h3 { font: 700 14px var(--font-display); }
 .workflow-node.action.reply_with_ai .workflow-node-meta { align-items: flex-start; text-align: left; }
 .workflow-node.action.reply_with_ai .workflow-node-meta small { display: none; }
 .workflow-node.action.reply_with_ai .workflow-node-summary { color: #d0d0d0; }
+.workflow-catalog-menu-step { display: flex; flex-direction: column; gap: 3px; margin: 8px 0 0 49px; padding: 8px; border: 1px solid #b8dfc7; border-radius: 8px; color: #225d3c; background: #edf9f1; }
+.workflow-catalog-menu-step small { font-size: 7px; font-weight: 700; }
+.workflow-catalog-menu-step b { font-size: 10px; }
+.workflow-catalog-menu-step span { font-size: 9px; }
 .workflow-node-port { width: 10px; height: 10px; border: 1px solid #2369d5; border-radius: 50%; background: #fff; box-shadow: none; }
 .workflow-node-port.input { top: -6px; left: 50%; transform: translateX(-50%); }
 .workflow-node-port.output { top: auto; right: auto; bottom: -6px; left: 50%; transform: translateX(-50%); }

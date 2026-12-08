@@ -4,6 +4,7 @@ import { aiRoutes, processPendingReferenceLearning } from "./ai"
 import { processConversationFollowups } from "./followup"
 import { quickReplyRoutes } from "./quick-replies"
 import { effectiveLeadStatus } from "./lead-status"
+import { commercialRoutes, validOrigin } from "./commercial"
 import {
   catalogRoutes,
   processPendingCatalogDeliveries,
@@ -1058,13 +1059,18 @@ async function api(
       402,
     )
 
+  const commercialResponse = await commercialRoutes(request, env, auth, url)
+  if (commercialResponse) return commercialResponse
+
   if (url.pathname === "/api/dashboard") {
     const metrics = await env.DB.prepare(`SELECT COUNT(*) leads,
       COALESCE(SUM(status='qualified'),0) qualified,
       COALESCE(SUM(status='hot'),0) hot,
       COALESCE(SUM(status='sold'),0) sold,
-      COALESCE(SUM(status NOT IN ('sold','lost','cold')),0) active FROM leads WHERE organization_id=?`)
-      .bind(auth.organizationId)
+      COALESCE(SUM(status NOT IN ('sold','lost','cold')),0) active,
+      (SELECT COALESCE(SUM(amount_cents),0) FROM sales WHERE organization_id=?) salesRevenueCents,
+      (SELECT COUNT(*) FROM sales WHERE organization_id=?) salesCount FROM leads WHERE organization_id=?`)
+      .bind(auth.organizationId, auth.organizationId, auth.organizationId)
       .first()
 
     const seats = await seatsUsed(env, auth.organizationId)
@@ -1091,7 +1097,7 @@ async function api(
   if (url.pathname === "/api/leads" && request.method === "GET") {
     return json(
       await env.DB.prepare(`SELECT l.id,${effectiveLeadStatus("l")} status,l.product_interest productInterest,l.notes,l.next_action nextAction,l.follow_up_at followUpAt,
-      l.loss_reason lossReason,l.ai_score aiScore,l.ai_summary aiSummary,l.created_at createdAt,l.updated_at updatedAt,c.name,c.phone_e164 phone,c.email,
+      l.loss_reason lossReason,l.ai_score aiScore,l.ai_summary aiSummary,l.source,l.source_method sourceMethod,l.created_at createdAt,l.updated_at updatedAt,c.name,c.phone_e164 phone,c.email,
       (SELECT amount_cents FROM sales s WHERE s.lead_id=l.id AND s.organization_id=l.organization_id ORDER BY s.created_at DESC LIMIT 1) saleCents
       FROM leads l JOIN contacts c ON c.id=l.contact_id AND c.organization_id=l.organization_id
       WHERE l.organization_id=? ORDER BY l.updated_at DESC LIMIT 500`)
@@ -1238,6 +1244,7 @@ async function api(
       )
 
     if (!name) return json({ error: "Informe o nome do contato." }, 400)
+    if (body.source !== undefined && !validOrigin(body.source)) return json({ error: "Origem inválida." }, 400)
 
     const exists = await env.DB.prepare(
       "SELECT 1 x FROM contacts WHERE organization_id=? AND phone_e164=?",
@@ -1263,7 +1270,7 @@ async function api(
       ),
 
       env.DB.prepare(
-        "INSERT INTO leads(id,organization_id,contact_id,status,product_interest,notes,owner_id) VALUES(?,?,?,'new',?,?,?)",
+        "INSERT INTO leads(id,organization_id,contact_id,status,product_interest,notes,owner_id,source,source_method) VALUES(?,?,?,'new',?,?,?,?,?)",
       )
 
         .bind(
@@ -1273,6 +1280,8 @@ async function api(
           text(body.productInterest, 160),
           text(body.notes, 2000),
           auth.userId,
+          body.source ?? "unknown",
+          body.source && body.source !== "unknown" ? "manual" : "unknown",
         ),
 
       env.DB.prepare(
@@ -1289,7 +1298,26 @@ async function api(
 
   if (saleMatch && request.method === "POST") {
     const leadId = saleMatch[1]!,
-      body = await request.json<{ amount?: number; soldAt?: string }>()
+      body = await request.json<{ amount?: number; soldAt?: string; source?: string; sellerId?: string; model?: string; repeatSale?: boolean; requestKey?: string }>()
+
+    if (body.requestKey !== undefined && (typeof body.requestKey !== "string" || !/^[\w-]{1,100}$/.test(body.requestKey)))
+      return json({ error: "Identificador da venda inválido." }, 400)
+    if (body.requestKey) {
+      const prior = await env.DB.prepare(
+        "SELECT lead_id leadId,amount_cents amountCents,sold_at soldAt,source,seller_id sellerId,model FROM sales WHERE organization_id=? AND request_key=?",
+      ).bind(auth.organizationId, body.requestKey).first<{
+        leadId: string; amountCents: number; soldAt: string; source: string; sellerId: string | null; model: string | null
+      }>()
+      if (prior) {
+        const same = prior.leadId === leadId && prior.amountCents === Math.round(Number(body.amount) * 100) &&
+          (body.soldAt === undefined || prior.soldAt === body.soldAt) &&
+          (body.source === undefined || prior.source === body.source) &&
+          (body.sellerId === undefined || prior.sellerId === body.sellerId) &&
+          (body.model === undefined || (typeof body.model === "string" && prior.model === (body.model.trim() || null)))
+        return same ? json({ ok: true }, 200)
+          : json({ error: "Esta tentativa já foi registrada com outros dados. Confira a venda salva antes de continuar." }, 409)
+      }
+    }
 
     const amount = Number(body.amount),
       soldAt = body.soldAt ? new Date(body.soldAt) : new Date()
@@ -1301,19 +1329,31 @@ async function api(
       return json({ error: "Data da venda inválida." }, 400)
 
     const lead = await env.DB.prepare(
-      `SELECT ${effectiveLeadStatus("leads")} status FROM leads WHERE id=? AND organization_id=?`,
+      `SELECT ${effectiveLeadStatus("leads")} status,source FROM leads WHERE id=? AND organization_id=?`,
     )
       .bind(leadId, auth.organizationId)
-      .first<{ status: string }>()
+      .first<{ status: string; source: string }>()
 
     if (!lead) return json({ error: "Lead não encontrado." }, 404)
 
-    if (lead.status === "sold")
-      return json({ error: "Este lead já tem uma venda registrada." }, 409)
+    if (lead.status === "sold" && body.repeatSale !== true)
+      return json({ error: "Este lead já tem uma venda registrada. Use a opção de nova venda para registrar outra." }, 409)
+    if (lead.status !== "sold" && body.repeatSale === true)
+      return json({ error: "Este lead ainda não tem uma venda registrada." }, 409)
+
+    if (body.source !== undefined && !validOrigin(body.source)) return json({ error: "Origem inválida." }, 400)
+    const source = body.source ?? lead.source
+    const sellerId = body.sellerId ?? auth.userId
+    if (typeof sellerId !== "string" || !(await env.DB.prepare(
+      "SELECT 1 FROM organization_members WHERE organization_id=? AND user_id=? AND status='active'",
+    ).bind(auth.organizationId, sellerId).first()))
+      return json({ error: "Selecione um vendedor ativo da equipe." }, 400)
+    if (body.model !== undefined && (typeof body.model !== "string" || body.model.trim().length > 160))
+      return json({ error: "Modelo inválido." }, 400)
 
     await env.DB.batch([
       env.DB.prepare(
-        "INSERT INTO sales(id,organization_id,lead_id,amount_cents,sold_at,confirmed_by) VALUES(?,?,?,?,?,?)",
+        "INSERT INTO sales(id,organization_id,lead_id,amount_cents,sold_at,confirmed_by,source,seller_id,model,request_key) VALUES(?,?,?,?,?,?,?,?,?,?)",
       )
 
         .bind(
@@ -1323,15 +1363,22 @@ async function api(
           Math.round(amount * 100),
           soldAt.toISOString(),
           auth.userId,
+          source,
+          sellerId,
+          body.model?.trim() || null,
+          body.requestKey ?? null,
         ),
 
       env.DB.prepare(
-        "UPDATE leads SET status='sold',financial_pending=0,updated_at=CURRENT_TIMESTAMP WHERE id=? AND organization_id=?",
-      ).bind(leadId, auth.organizationId),
+        `UPDATE leads SET status='sold',financial_pending=0,
+         source_method=CASE WHEN source='unknown' AND ?<>'unknown' THEN 'manual' ELSE source_method END,
+         source=CASE WHEN source='unknown' THEN ? ELSE source END,updated_at=CURRENT_TIMESTAMP
+         WHERE id=? AND organization_id=?`,
+      ).bind(source, source, leadId, auth.organizationId),
 
-      env.DB.prepare(
+      ...(lead.status === "sold" ? [] : [env.DB.prepare(
         "INSERT INTO lead_status_history(id,organization_id,lead_id,from_status,to_status,changed_by) VALUES(?,?,?,?,'sold',?)",
-      ).bind(id(), auth.organizationId, leadId, lead.status, auth.userId),
+      ).bind(id(), auth.organizationId, leadId, lead.status, auth.userId)]),
     ])
 
     await audit(env, auth, "sale.confirmed", "lead", leadId)
@@ -1353,6 +1400,12 @@ async function api(
 
     const sets: string[] = [],
       values: unknown[] = []
+
+    if ("source" in body) {
+      if (!validOrigin(body.source)) return json({ error: "Origem inválida." }, 400)
+      sets.push("source=?", "source_method=CASE WHEN source=? THEN source_method ELSE ? END")
+      values.push(body.source, body.source, body.source === "unknown" ? "unknown" : "manual")
+    }
 
     const fields: Array<[string, string, number]> = [
       ["productInterest", "product_interest", 160],

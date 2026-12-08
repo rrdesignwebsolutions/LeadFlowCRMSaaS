@@ -199,3 +199,16 @@ describe("retomada automática", () => {
     db.close()
   })
 })
+
+it("não usa IA em retomadas quando a empresa publica atendimento por menus", async () => {
+  const { db, env } = setup()
+  const definition = JSON.stringify({ nodes: [{ type: "trigger", config: { automationOnly: true } }] })
+  db.prepare("INSERT INTO workflows(id,organization_id,name,status,draft_json,published_json) VALUES('menus','org','Menus','active',?,?)").run(definition, definition)
+  await processConversationFollowups(env)
+  expect(generateConversationFollowup).not.toHaveBeenCalled()
+  expect(sendText).not.toHaveBeenCalled()
+  db.exec("UPDATE workflows SET status='blocked'")
+  await processConversationFollowups(env)
+  expect(generateConversationFollowup).toHaveBeenCalledOnce()
+  db.close()
+})

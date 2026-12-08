@@ -1,6 +1,7 @@
 import type { Env, Session } from "./index"
 
 import { sendFile, sendText } from "./whatsapp"
+import { validateWorkflowDefinition } from "./workflow-model"
 
 const json = (data: unknown, status = 200) =>
   new Response(JSON.stringify(data), {
@@ -98,6 +99,8 @@ type CatalogDeliveryJob = {
   totalIncluded: number
 
   totalBatches: number
+  modelMenuEnabled: number
+  continuationMenuJson: string | null
 
   errorSummary?: string | null
 }
@@ -1350,6 +1353,22 @@ function productIdBatches(batches: ProductRow[][]) {
   return batches.map((batch) => batch.map((product) => product.id))
 }
 
+async function hasCatalogModelMenuWorkflow(env: Env, organizationId: string) {
+  const rows = await env.DB.prepare(
+    "SELECT published_json FROM workflows WHERE organization_id=? AND status='active' AND published_json IS NOT NULL",
+  ).bind(organizationId).all<{ published_json: string }>()
+  return rows.results.some((row) => {
+    try {
+      return validateWorkflowDefinition(JSON.parse(row.published_json)).definition?.nodes.some(
+        (node) => node.type === "trigger" && node.config.catalogModelMenu === true,
+      )
+    } catch (error) {
+      console.error("whatsapp_catalog_invalid_workflow", { organizationId, error })
+      return false
+    }
+  })
+}
+
 async function deterministicCatalogJobId(
   organizationId: string,
 
@@ -1370,6 +1389,8 @@ async function deterministicCatalogJobId(
   return `catalog-${hex}`
 }
 
+export type CatalogContinuationMenu = { workflowId: string; text: string; button: string; rows: Array<{ id: string; title: string }> }
+
 export async function queueCatalogDelivery(
   env: Env,
 
@@ -1378,6 +1399,7 @@ export async function queueCatalogDelivery(
   conversationId: string,
 
   inboundExternalId: string,
+  continuation?: CatalogContinuationMenu,
 ) {
   const { approved, approvedInDatabase, selected, excludedProductIds } =
     await selectApprovedProducts(env, organizationId)
@@ -1471,13 +1493,14 @@ export async function queueCatalogDelivery(
   )
 
   const batchIds = productIdBatches(batches)
+  const modelMenuEnabled = !continuation && await hasCatalogModelMenuWorkflow(env, organizationId)
 
   const statements = [
     env.DB.prepare(
       `INSERT OR IGNORE INTO catalog_delivery_jobs(
         id,organization_id,conversation_id,inbound_external_id,total_approved,
-        total_selected,total_included,total_batches,excluded_product_ids
-      ) VALUES(?,?,?,?,?,?,?,?,?)`,
+        total_selected,total_included,total_batches,excluded_product_ids,model_menu_enabled,continuation_menu_json
+      ) VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
     ).bind(
       jobId,
 
@@ -1496,6 +1519,8 @@ export async function queueCatalogDelivery(
       batches.length,
 
       JSON.stringify(excludedProductIds),
+      modelMenuEnabled ? 1 : 0,
+      continuation ? JSON.stringify(continuation) : null,
     ),
 
     ...batchIds.map((ids, batchIndex) =>
@@ -1513,6 +1538,13 @@ export async function queueCatalogDelivery(
         JSON.stringify(ids),
       ),
     ),
+
+    ...(modelMenuEnabled ? batches.flat().map((product, index) =>
+      env.DB.prepare(
+        `INSERT OR IGNORE INTO catalog_model_menu_options(delivery_job_id,position,choice_id,label)
+         SELECT id,?,?,? FROM catalog_delivery_jobs WHERE id=? AND model_menu_enabled=1 AND ?<total_selected`,
+      ).bind(index, `catalog-model-${jobId.slice(8)}-${index}`, productLabel(product), jobId, index),
+    ) : []),
 
     env.DB.prepare(
       `UPDATE conversations SET ai_catalog_status=CASE
@@ -2275,7 +2307,7 @@ async function processCatalogDeliveryJob(env: Env, jobId: string) {
     `SELECT id,organization_id organizationId,conversation_id conversationId,
        inbound_external_id inboundExternalId,status,attempts,
        total_approved totalApproved,total_selected totalSelected,
-       total_included totalIncluded,total_batches totalBatches
+       total_included totalIncluded,total_batches totalBatches,model_menu_enabled modelMenuEnabled,continuation_menu_json continuationMenuJson
      FROM catalog_delivery_jobs WHERE id=? AND status='processing'`,
   )
 
@@ -2834,6 +2866,79 @@ async function processCatalogDeliveryJob(env: Env, jobId: string) {
       ])
 
       return
+    }
+
+    if (job.continuationMenuJson) {
+      const menu = JSON.parse(job.continuationMenuJson) as CatalogContinuationMenu
+      const current = await env.DB.prepare(
+        `SELECT c.ai_state aiState,c.assigned_to assignedTo,
+          (SELECT external_id FROM messages WHERE organization_id=c.organization_id AND conversation_id=c.id AND direction='inbound' ORDER BY rowid DESC LIMIT 1) latestInbound,
+          (SELECT status FROM workflows WHERE id=? AND organization_id=c.organization_id) workflowStatus
+         FROM conversations c WHERE c.id=? AND c.organization_id=?`,
+      ).bind(menu.workflowId, job.conversationId, job.organizationId)
+        .first<{ aiState: string; assignedTo: string | null; latestInbound: string; workflowStatus: string }>()
+      if (current?.latestInbound === job.inboundExternalId && current.aiState === "IA_ATIVA" && !current.assignedTo && current.workflowStatus === "active") {
+        const result = await sendCatalogMessage(env, job.organizationId,
+          `ai:${job.inboundExternalId}:catalog:${job.id}:continuation:attempt:`,
+          aiReplyKey => sendText(env, { userId: "", organizationId: job.organizationId, role: "ai" }, job.conversationId,
+            menu.text, { aiReplyKey, list: { button: menu.button, rows: menu.rows } }))
+        if (!result.accepted) {
+          const delay = CATALOG_JOB_RETRY_SECONDS[Math.min(result.attemptNumber - 1, CATALOG_JOB_RETRY_SECONDS.length - 1)] ?? 3600
+          await env.DB.prepare("UPDATE catalog_delivery_jobs SET status=?,locked_until=NULL,next_attempt_at=datetime('now',?),error_summary=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND organization_id=?")
+            .bind(result.status, `+${delay} seconds`, `Menu de continuidade: ${result.error}`.slice(0, 1000), job.id, job.organizationId).run()
+          return
+        }
+      }
+    }
+
+    if (job.modelMenuEnabled) {
+      const options = (await env.DB.prepare(
+        "SELECT choice_id choiceId,label FROM catalog_model_menu_options WHERE delivery_job_id=? ORDER BY position",
+      ).bind(job.id).all<{ choiceId: string; label: string }>()).results
+      if (options.length !== job.totalSelected)
+        throw new Error("A lista de modelos do catálogo está incompleta.")
+
+      const rows = options.map(({ choiceId, label }, index) => {
+        const title = `${index + 1}. ${label}`
+        return {
+          id: choiceId,
+          title: title.length <= 24 ? title : `${title.slice(0, 23)}…`,
+          ...(title.length > 24 ? { description: label.slice(0, 72) } : {}),
+        }
+      })
+      for (let offset = 0; offset < rows.length; offset += 10) {
+        const part = Math.floor(offset / 10) + 1
+        const total = Math.ceil(rows.length / 10)
+        const prefix = `ai:${job.inboundExternalId}:catalog:${job.id}:model-menu:${part}:attempt:`
+        const result = await sendCatalogMessage(env, job.organizationId, prefix, (aiReplyKey) =>
+          sendText(env, { userId: "", organizationId: job.organizationId, role: "ai" },
+            job.conversationId,
+            `${total > 1 ? `Modelos (${part}/${total}). ` : ""}Qual modelo você mais gostou? Toque em "Ver modelos" e escolha o nome, ou digite o nome aqui na conversa.`,
+            { aiReplyKey, list: { button: "Ver modelos", rows: rows.slice(offset, offset + 10) },
+              beforeSend: async () => {
+                const latest = await env.DB.prepare(
+                  `SELECT external_id externalId FROM messages
+                   WHERE organization_id=? AND conversation_id=? AND direction='inbound'
+                   ORDER BY rowid DESC LIMIT 1`,
+                ).bind(job.organizationId, job.conversationId).first<{ externalId: string | null }>()
+                return latest?.externalId === job.inboundExternalId
+              },
+            }),
+        )
+        if (!result.accepted) {
+          const delay = CATALOG_JOB_RETRY_SECONDS[Math.min(result.attemptNumber - 1, CATALOG_JOB_RETRY_SECONDS.length - 1)] ?? 3600
+          await env.DB.batch([
+            env.DB.prepare(
+              `UPDATE catalog_delivery_jobs SET status=?,locked_until=NULL,next_attempt_at=datetime('now',?),error_summary=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND organization_id=?`,
+            ).bind(result.status, `+${delay} seconds`, `Menu de modelos: ${result.error}`.slice(0, 1000), job.id, job.organizationId),
+            env.DB.prepare(
+              "UPDATE conversations SET ai_catalog_status=?,ai_catalog_updated_at=CURRENT_TIMESTAMP WHERE id=? AND organization_id=? AND ai_catalog_source_external_id=?",
+            ).bind(result.status === "pending" ? "ENVIANDO" : "FALHOU", job.conversationId, job.organizationId, job.inboundExternalId),
+          ])
+          console.error("whatsapp_catalog_model_menu_failed", { jobId: job.id, part, status: result.status, error: result.error })
+          return
+        }
+      }
     }
 
     await env.DB.batch([

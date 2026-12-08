@@ -7,7 +7,7 @@ import {
   isWithinCustomerServiceWindow,
 } from "../worker/whatsapp"
 
-function database(duplicateMessage: { conversation_id: string } | null = null) {
+function database(duplicateMessage: { conversation_id: string } | null = null, catalogLabel?: string) {
   const statements: Array<{ sql: string; args: unknown[] }> = []
 
   const db = {
@@ -24,6 +24,10 @@ function database(duplicateMessage: { conversation_id: string } | null = null) {
         },
 
         async first() {
+          if (sql.includes("FROM catalog_model_menu_options")) {
+            statements.push({ sql, args: this.args })
+            return catalogLabel ? { label: catalogLabel } : null
+          }
           if (sql.includes("FROM integrations"))
             return {
               id: "integration",
@@ -104,6 +108,25 @@ function database(duplicateMessage: { conversation_id: string } | null = null) {
 }
 
 describe("WhatsApp coexistence webhooks", () => {
+  it("recupera o nome completo do modelo escolhido apenas para a conversa e empresa correspondentes", async () => {
+    const label = "Modelo com nome muito longo versão especial"
+    const { env, statements } = database(null, label)
+    await handleMetaPayload(env, {
+      object: "whatsapp_business_account",
+      entry: [{ id: "12345", changes: [{ field: "messages", value: {
+        metadata: { phone_number_id: "98765" },
+        messages: [{ id: "wamid.choice", from: "15551234567", type: "interactive",
+          interactive: { type: "list_reply", list_reply: { id: "catalog-model-test-0", title: "1. Modelo com nome..." } },
+          timestamp: "1700000000" }],
+      } }] }],
+    }, "model-choice-hash", vi.fn())
+    const lookup = statements.find((s) => s.sql.includes("FROM catalog_model_menu_options"))
+    expect(lookup?.args.slice(0, 3)).toEqual(["catalog-model-test-0", "org", "integration"])
+    expect(lookup?.args).toContain("+15551234567")
+    const message = statements.find((s) => s.sql.includes("INSERT OR IGNORE INTO messages"))
+    expect(message?.args[5]).toBe(label)
+  })
+
   it.each([
     [
       131060,
@@ -417,6 +440,9 @@ describe("WhatsApp coexistence webhooks", () => {
     const message = statements.find((statement) =>
       statement.sql.includes("INSERT OR IGNORE INTO messages"),
     )
+    const newLead = statements.find((statement) => statement.sql.includes("INSERT OR IGNORE INTO leads"))
+    expect(newLead?.args.slice(2, 4)).toEqual(["meta_ads", "automatic"])
+    expect(newLead?.sql).toContain("INSERT OR IGNORE")
     expect(message?.args[5]).toBe("Olá, quero mais informações.")
     expect(message?.args[13]).toBe(1)
     expect(JSON.parse(String(message?.args[14]))).toMatchObject({

@@ -1,3 +1,4 @@
+import { createMenuTemplate } from "../worker/menu-template"
 import { DatabaseSync } from "node:sqlite"
 import { readdirSync, readFileSync } from "node:fs"
 import { join } from "node:path"
@@ -590,6 +591,81 @@ describe("execução de fluxos", () => {
     expect(sendCount).toBe(1)
     expect(db.prepare("SELECT status FROM workflow_runs").get()).toMatchObject({ status: "completed" })
     expect(db.prepare("SELECT status FROM workflow_run_steps WHERE node_id='reply'").get()).toMatchObject({ status: "completed" })
+    db.close()
+  })
+})
+
+describe("atendimento por menus sem IA", () => {
+  it.each([false, true])("oferece uma cópia independente, válida e sem IA (Goo: %s)", goo => {
+    const definition = createMenuTemplate(goo)
+    expect(validateWorkflowDefinition(definition).error).toBeUndefined()
+    expect(definition.nodes.some(node => node.kind === "reply_with_ai")).toBe(false)
+    const choices = definition.nodes.filter(node => node.kind === "menu_choice").map(node => node.config.choice)
+    for (const node of definition.nodes.filter(node => node.kind === "send_list")) {
+      for (const row of node.config.rows as Array<{ id: string }>)
+        expect(row.id === "menu-inicio" || choices.includes(row.id)).toBe(true)
+    }
+    definition.nodes[0]!.config.changed = true
+    expect(createMenuTemplate(goo).nodes[0]!.config.changed).toBeUndefined()
+    if (!goo) expect(JSON.stringify(definition)).not.toMatch(/Sicredi|Itajubá|Goo|21x|36x/)
+  })
+
+  it("executa sem chave ou configuração de IA, e não repete um evento", async () => {
+    const { db, env } = setup()
+    const definition = JSON.stringify(createMenuTemplate(true))
+    db.prepare("INSERT INTO workflows(id,organization_id,name,status,draft_json,published_json) VALUES('menu','org','Menu','active',?,?)").run(definition, definition)
+    const sendList = vi.fn(async () => {})
+    const hooks = { sendMessage: vi.fn(async () => {}), sendList, sendCatalog: vi.fn(async () => {}) }
+    const result = await executeInboundWorkflows(env, "org", "conversation", "inbound-1", hooks, true)
+    expect(result.sentMessage).toBe(true)
+    expect(sendList).toHaveBeenCalledTimes(1)
+    expect(sendList.mock.calls[0]?.[0]).toContain("Bem-vindo")
+    expect(hooks.sendCatalog).not.toHaveBeenCalled()
+    await executeInboundWorkflows(env, "org", "conversation", "inbound-1", hooks, true)
+    expect(sendList).toHaveBeenCalledTimes(1)
+    db.close()
+  })
+
+  it("aguarda o catálogo e guarda o próximo menu, sem enviá-lo antecipadamente", async () => {
+    const { db, env } = setup()
+    const definition = JSON.stringify(createMenuTemplate(true))
+    db.prepare("INSERT INTO workflows(id,organization_id,name,status,draft_json,published_json) VALUES('menu','org','Menu','active',?,?)").run(definition, definition)
+    db.prepare("INSERT INTO messages(id,organization_id,conversation_id,external_id,direction,type,body,status,context_json) VALUES('choice','org','conversation','inbound-2','inbound','interactive','Conhecer modelos','received',?)")
+      .run(JSON.stringify({ interactive_reply_id: "menu-modelos" }))
+    const hooks = { sendMessage: vi.fn(async () => {}), sendList: vi.fn(async () => {}), sendCatalog: vi.fn(async () => {}) }
+    await executeInboundWorkflows(env, "org", "conversation", "inbound-2", hooks, true)
+    expect(hooks.sendMessage).toHaveBeenCalledOnce()
+    expect(hooks.sendList).not.toHaveBeenCalled()
+    expect(hooks.sendCatalog).toHaveBeenCalledWith(expect.objectContaining({ workflowId: "menu", button: "Ver opções", rows: expect.arrayContaining([{ id: "menu-financiamento", title: "Financiamento" }]) }))
+    db.close()
+  })
+
+  it("simula todas as opções, inclusive retorno e entrada inválida, sem chamar IA", async () => {
+    const { db, call } = setup()
+    const definition = createMenuTemplate(true)
+    db.prepare("INSERT INTO workflows(id,organization_id,name,status,draft_json) VALUES('menu','org','Menu','draft',?)").run(JSON.stringify(definition))
+    for (const choice of [...definition.nodes.filter(node => node.kind === "menu_choice").map(node => node.config.choice), "menu-inicio", "inexistente"]) {
+      const response = await call("/menu/test", "POST", { message: "Escolha", menuChoice: choice, aiPreview: true, history: [] })
+      const result = await response!.json()
+      expect(result.aiError).toBeUndefined()
+      expect(result.steps.some((step: { kind: string }) => step.kind === "reply_with_ai")).toBe(false)
+      expect(result.steps.some((step: { kind: string }) => ["send_message", "send_list"].includes(step.kind))).toBe(true)
+    }
+    db.close()
+  })
+
+  it("protege atendimento humano e separa empresas na publicação", async () => {
+    const { db, env, call } = setup()
+    const definition = JSON.stringify(createMenuTemplate(true))
+    db.prepare("INSERT INTO workflows(id,organization_id,name,status,draft_json,published_json) VALUES('menu','org','Menu','active',?,?)").run(definition, definition)
+    db.prepare("INSERT INTO workflows(id,organization_id,name,status,draft_json) VALUES('copy','org','Cópia','draft',?)").run(definition)
+    expect((await call("/copy/publish", "POST"))!.status).toBe(409)
+    db.exec("UPDATE workflows SET organization_id='other' WHERE id='menu'")
+    expect((await call("/copy/publish", "POST"))!.status).toBe(200)
+    db.exec("UPDATE conversations SET ai_state='HUMANO'")
+    const hooks = { sendMessage: vi.fn(async () => {}), sendList: vi.fn(async () => {}), sendCatalog: vi.fn(async () => {}) }
+    await executeInboundWorkflows(env, "org", "conversation", "inbound-1", hooks, true)
+    expect(hooks.sendList).not.toHaveBeenCalled()
     db.close()
   })
 })

@@ -1,3 +1,4 @@
+import { createMenuTemplate } from "../worker/menu-template"
 import { DatabaseSync } from "node:sqlite"
 import { readdirSync, readFileSync } from "node:fs"
 import { join } from "node:path"
@@ -763,4 +764,32 @@ describe("ações da caixa de entrada", () => {
     expect((await call("/api/conversations/conv", "DELETE"))?.status).toBe(409)
     db.close()
   })
+})
+
+it("processa o atendimento por menus no job real sem chamar OpenAI e pausa para a equipe", async () => {
+  const { db, env } = setup()
+  env.ENCRYPTION_KEY = btoa("01234567890123456789012345678901")
+  env.GRAPH_API_BASE = "https://graph.example.test"
+  db.prepare("UPDATE integrations SET access_token_enc=? WHERE id='integration'").run(await encryptToken(env, "test-token"))
+  const definition = JSON.stringify(createMenuTemplate(true))
+  db.prepare("INSERT INTO workflows(id,organization_id,name,status,draft_json,published_json) VALUES('menus','org','Menus','active',?,?)").run(definition, definition)
+  db.prepare("INSERT INTO whatsapp_processing_jobs(id,organization_id,conversation_id,inbound_external_id) VALUES('start','org','conv','wamid')").run()
+  const requests: Array<Record<string, any>> = []
+  vi.stubGlobal("fetch", vi.fn(async (url, init) => {
+    expect(String(url)).toContain("graph.example.test")
+    requests.push(JSON.parse(String(init?.body)))
+    return new Response(JSON.stringify({ messages: [{ id: "sent-" + requests.length }] }), { status: 200 })
+  }))
+  await processWhatsAppJob(env, "start")
+  expect(requests).toHaveLength(1)
+  expect(requests[0]?.interactive?.body?.text).toContain("Bem-vindo")
+  expect(requests[0]?.interactive?.action?.sections?.[0]?.rows).toHaveLength(6)
+  db.prepare("INSERT INTO messages(id,organization_id,conversation_id,external_id,direction,type,body,status,context_json,content_available,external_created_at) VALUES('human','org','conv','human-choice','inbound','interactive','Falar com equipe','received',?,1,strftime('%Y-%m-%dT%H:%M:%fZ','now'))")
+    .run(JSON.stringify({ interactive_reply_id: "menu-equipe" }))
+  db.prepare("INSERT INTO whatsapp_processing_jobs(id,organization_id,conversation_id,inbound_external_id) VALUES('human-job','org','conv','human-choice')").run()
+  await processWhatsAppJob(env, "human-job")
+  expect(requests).toHaveLength(2)
+  expect(db.prepare("SELECT ai_state,human_requested_at FROM conversations WHERE id='conv'").get()).toMatchObject({ ai_state: "HUMANO", human_requested_at: expect.any(String) })
+  expect(db.prepare("SELECT count(*) count FROM whatsapp_processing_jobs WHERE status='completed'").get()).toMatchObject({ count: 2 })
+  db.close()
 })

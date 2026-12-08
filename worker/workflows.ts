@@ -47,7 +47,7 @@ type RuntimeContext = {
 export type WorkflowHooks = {
   sendMessage: (text: string, idempotencyKey: string) => Promise<void>
   sendList?: (text: string, list: { button: string; rows: Array<{ id: string; title: string }> }, idempotencyKey: string) => Promise<void>
-  sendCatalog?: () => Promise<void>
+  sendCatalog?: (continuation?: { workflowId: string; text: string; button: string; rows: Array<{ id: string; title: string }> }) => Promise<void>
 }
 
 const parse = (value: string): WorkflowDefinition | null => {
@@ -315,6 +315,7 @@ async function executeWorkflow(
         .first<{ status: string }>()
       if (prior?.status === "completed") {
         if (node.kind === "send_message" || node.kind === "send_list" || node.kind === "send_catalog") sentMessage = true
+        if (node.kind === "send_catalog" && root.config.automationOnly === true) break
         if (node.kind === "reply_with_ai" && !skipSimpleGreeting(node, context)) reachedAI = true
         if (node.kind === "reply_with_ai" && node.config.continueAfterSend === true && !skipSimpleGreeting(node, context)) continueAfterSend = true
         const condition = node.type === "condition"
@@ -364,9 +365,17 @@ async function executeWorkflow(
         await writeStep(env, organizationId, runId, node, "completed", { accepted: true })
       } else if (node.kind === "send_catalog") {
         if (!hooks.sendCatalog) throw new Error("Envio de catálogo indisponível.")
-        await hooks.sendCatalog()
+        const automated = root.config.automationOnly === true
+        const following = byId.get(nextEdge(node, definition.edges)?.target ?? "")
+        await hooks.sendCatalog(automated && following?.kind === "send_list" ? {
+          workflowId: workflow.id,
+          text: interpolate(asText(following.config.text, 1024), context),
+          button: asText(following.config.button, 20),
+          rows: following.config.rows as Array<{ id: string; title: string }>,
+        } : undefined)
         sentMessage = true
         await writeStep(env, organizationId, runId, node, "completed", { queued: true })
+        if (automated) break
       } else if (node.kind === "private_note") {
         const body = interpolate(asText(node.config.text, 2000), context)
         await env.DB.prepare(
@@ -523,6 +532,7 @@ export async function executeInboundWorkflows(
   conversationId: string,
   inboundExternalId: string,
   hooks: WorkflowHooks,
+  automationOnly = false,
 ) {
   const context = await loadRuntimeContext(
     env,
@@ -555,7 +565,9 @@ export async function executeInboundWorkflows(
       })
       continue
     }
-    if (definition.nodes.some((node) => node.type === "trigger" && node.config.workflowManagesWelcome === true)) {
+    const isAutomation = definition.nodes.some(node => node.type === "trigger" && node.config.automationOnly === true)
+    if (automationOnly !== isAutomation) continue
+    if (!isAutomation && definition.nodes.some((node) => node.type === "trigger" && node.config.workflowManagesWelcome === true)) {
       const settings = await env.DB.prepare("SELECT enabled FROM ai_settings WHERE organization_id=?")
         .bind(organizationId).first<{ enabled: number }>()
       if (!settings?.enabled || !env.OPENAI_API_KEY) {
@@ -583,7 +595,7 @@ export async function executeInboundWorkflows(
     sentMessage ||= result.sentMessage
     assignedHuman ||= result.assignedHuman
     continueAfterSend ||= result.continueAfterSend
-    if (assignedHuman) break
+    if (assignedHuman || isAutomation) break
   }
   return { matched, sentMessage, assignedHuman, continueAfterSend }
 }
@@ -824,6 +836,12 @@ export async function workflowRoutes(
   if (action === "publish" && request.method === "POST") {
     const result = validateWorkflowDefinition(JSON.parse(workflow.draft_json))
     if (!result.definition) return json({ error: result.error }, 400)
+    if (result.definition.nodes.some(node => node.type === "trigger" && node.config.automationOnly === true)) {
+      const active = await env.DB.prepare("SELECT published_json FROM workflows WHERE organization_id=? AND status='active' AND id<>? AND published_json IS NOT NULL")
+        .bind(org, workflowId).all<{ published_json: string }>()
+      if (active.results.some(row => parse(row.published_json)?.nodes.some(node => node.type === "trigger" && node.config.automationOnly === true)))
+        return json({ error: "Já existe um atendimento sem IA ativo nesta empresa. Bloqueie o anterior antes de publicar outro." }, 409)
+    }
     await env.DB.prepare(
       `UPDATE workflows SET status='active',published_json=?,version=version+1,
        updated_at=CURRENT_TIMESTAMP WHERE id=? AND organization_id=?`,

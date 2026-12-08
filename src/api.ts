@@ -1,10 +1,11 @@
 export type Subscription = { status: "trialing" | "active" | "expired"; plan: string; endsAt: string | null; daysLeft: number };
 export type Me = { name: string; email: string; organization: string; organizationId: string; role: string; subscription: Subscription };
-export type Metrics = { leads: number; qualified: number; hot: number; sold: number; active: number; seats: number; seatLimit: number };
+export type Metrics = { leads: number; qualified: number; hot: number; sold: number; active: number; seats: number; seatLimit: number; salesRevenueCents: number; salesCount: number };
 export type Lead = {
   id: string; status: string; productInterest: string | null; notes: string | null; nextAction: string | null;
   followUpAt: string | null; lossReason: string | null; createdAt: string; updatedAt: string; name: string | null; phone: string;
   email: string | null; saleCents: number | null; aiScore: number | null; aiSummary: string | null;
+  source: string; sourceMethod: string;
 };
 export type Member = { id: string; name: string; email: string; role: string; status: string };
 export type Invite = { id: string; email: string; role: string; expiresAt: string };

@@ -1,7 +1,8 @@
-import { useMemo, useRef, useState, type ChangeEvent, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from "react";
 import { ArrowDownUp, CalendarClock, ChevronRight, CircleHelp, Flame, MessageCircle, Phone, Plus, Search, Snowflake, Sun, Upload, X } from "lucide-react";
-import { api, editableStatuses, errorMessage, money, statusLabels, toLocalInput, type Lead } from "./api";
+import { api, editableStatuses, errorMessage, money, statusLabels, toLocalInput, type Lead, type Team } from "./api";
 import type { Conversation } from "./Inbox";
+import { originLabel, saleOrigins } from "./saleOrigins";
 
 function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: React.ReactNode }) {
   return (
@@ -38,6 +39,7 @@ function NewLead({ onClose, onSaved }: { onClose: () => void; onSaved: () => voi
         <label>Telefone / WhatsApp<input name="phone" required placeholder="(11) 91234-5678" inputMode="tel" /></label>
         <label>E-mail<input name="email" type="email" maxLength={160} /></label>
         <label>Interesse / produto<input name="productInterest" maxLength={160} /></label>
+        <label>Origem do lead<select name="source" defaultValue="unknown">{saleOrigins.map(([id, label]) => <option key={id} value={id}>{label}</option>)}</select></label>
         <label>Observações<textarea name="notes" rows={3} maxLength={2000} /></label>
         {error && <p className="auth-error" role="alert">{error}</p>}
         <div className="modal-actions"><button className="button" disabled={busy}>{busy ? "Salvando..." : "Criar lead"}</button></div>
@@ -50,7 +52,17 @@ function LeadDetail({ lead, onClose, onSaved, onOpenConversation, openingConvers
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [selling, setSelling] = useState(false);
+  const [members, setMembers] = useState<Team["members"] | null>(null);
+  const saleKey = useRef("");
   const sold = lead.status === "sold";
+
+  useEffect(() => {
+    if (!selling) return;
+    let active = true;
+    api<Team>("/api/team").then((team) => { if (active) setMembers(team.members.filter((member) => member.status === "active")); })
+      .catch((e) => { if (active) setError(errorMessage(e)); });
+    return () => { active = false; };
+  }, [selling]);
 
   async function run(action: () => Promise<unknown>) {
     setBusy(true);
@@ -79,7 +91,7 @@ function LeadDetail({ lead, onClose, onSaved, onOpenConversation, openingConvers
     const f = Object.fromEntries(new FormData(event.currentTarget)) as Record<string, string>;
     void run(() => api(`/api/leads/${lead.id}/sale`, {
       method: "POST",
-      body: { amount: Number(f.amount.replace(/\./g, "").replace(",", ".")), soldAt: f.soldAt ? new Date(f.soldAt).toISOString() : undefined },
+      body: { amount: Number(f.amount.replace(/\./g, "").replace(",", ".")), soldAt: f.soldAt ? `${f.soldAt}T12:00:00.000Z` : undefined, source: f.source, sellerId: f.sellerId, model: f.model, repeatSale: sold, requestKey: saleKey.current },
     }));
   }
 
@@ -94,10 +106,14 @@ function LeadDetail({ lead, onClose, onSaved, onOpenConversation, openingConvers
         <form className="form" onSubmit={sell}>
           <label>Valor da venda (R$)<input name="amount" required inputMode="decimal" placeholder="1500,00" autoFocus /></label>
           <label>Data da venda<input name="soldAt" type="date" max={new Date().toISOString().slice(0, 10)} defaultValue={new Date().toISOString().slice(0, 10)} /></label>
+          <label>Origem desta venda<select name="source" defaultValue={sold ? "returning_customer" : lead.source ?? "unknown"}>{saleOrigins.map(([id, label]) => <option key={id} value={id}>{label}</option>)}</select></label>
+          <label>Vendedor<select name="sellerId" required defaultValue=""><option value="">Selecione o vendedor</option>{members?.map((member) => <option key={member.id} value={member.id}>{member.name}</option>)}</select></label>
+          <label>Modelo vendido<input name="model" defaultValue={lead.productInterest ?? ""} maxLength={160} placeholder="Ex.: T10" /></label>
+          <small className="muted">Origem inicial do lead: {originLabel(lead.source)}. Apenas vendas de Meta Ads e Google Ads entram no tráfego pago.</small>
           {error && <p className="auth-error" role="alert">{error}</p>}
           <div className="modal-actions">
             <button type="button" className="button secondary" onClick={() => setSelling(false)}>Voltar</button>
-            <button className="button" disabled={busy}>Confirmar venda</button>
+            <button className="button" disabled={busy || !members}>Confirmar venda</button>
           </div>
         </form>
       ) : (
@@ -105,6 +121,7 @@ function LeadDetail({ lead, onClose, onSaved, onOpenConversation, openingConvers
           {sold
             ? <p className="callout-text">Vendido{lead.saleCents != null ? ` · ${money(lead.saleCents)}` : ""}</p>
             : <label>Status<select name="status" defaultValue={lead.status}>{editableStatuses.map((s) => <option key={s} value={s}>{statusLabels[s]}</option>)}</select></label>}
+          {sold ? <p className="muted">Origem inicial: {originLabel(lead.source)}</p> : <label>Origem inicial do lead<select name="source" defaultValue={lead.source ?? "unknown"}>{saleOrigins.map(([id, label]) => <option key={id} value={id}>{label}</option>)}</select>{lead.sourceMethod === "automatic" && <small className="muted">Identificada pelo anúncio no primeiro contato.</small>}</label>}
           <label>Interesse / produto<input name="productInterest" defaultValue={lead.productInterest ?? ""} maxLength={160} /></label>
           <label>Próxima ação<input name="nextAction" defaultValue={lead.nextAction ?? ""} maxLength={300} /></label>
           <label>Follow-up em<input name="followUpAt" type="datetime-local" defaultValue={toLocalInput(lead.followUpAt)} /></label>
@@ -112,7 +129,7 @@ function LeadDetail({ lead, onClose, onSaved, onOpenConversation, openingConvers
           <label>Observações<textarea name="notes" rows={4} defaultValue={lead.notes ?? ""} maxLength={2000} /></label>
           {error && <p className="auth-error" role="alert">{error}</p>}
           <div className="modal-actions">
-            {!sold && <button type="button" className="button secondary" onClick={() => setSelling(true)}>Registrar venda</button>}
+            <button type="button" className="button secondary" onClick={() => { saleKey.current = crypto.randomUUID(); setSelling(true); }}>{sold ? "Registrar nova venda" : "Registrar venda"}</button>
             <button className="button" disabled={busy}>Salvar</button>
           </div>
         </form>

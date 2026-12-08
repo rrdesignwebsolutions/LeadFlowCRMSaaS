@@ -29,6 +29,7 @@ import {
 } from "lucide-react"
 import { api, errorMessage } from "./api"
 import { DEFAULT_WORKFLOW, GOO_THEO_WORKFLOW } from "../worker/workflow-model"
+import { createMenuTemplate } from "../worker/menu-template"
 
 type NodeType = "trigger" | "condition" | "action"
 type BlockCategory = "event" | "agent" | "action" | "condition" | "exit"
@@ -205,6 +206,8 @@ function previewOutputs(
       outputs.push({ id, role: "assistant", text: String(node.config.text ?? ""), options })
     } else if (node.kind === "send_catalog") {
       outputs.push({ id, role: "system", text: "O catálogo completo seria enviado no atendimento real. Esta simulação não envia produtos." })
+      if (definition.nodes.some((item) => item.type === "trigger" && item.config.catalogModelMenu === true))
+        outputs.push({ id: `${id}-model-menu`, role: "system", text: "Depois que o catálogo for aceito, o menu com os modelos aprovados e autorizados seria enviado. O cliente poderá selecionar ou digitar o nome. Esta simulação não envia o menu." })
     } else if (node.kind === "private_note") {
       outputs.push({ id, role: "note", text: String(node.config.text ?? "Nota privada") })
     } else if (node.kind === "assign_to_human") {
@@ -256,7 +259,7 @@ type WorkflowCanvasProps = {
   onReset: (zoom: number) => void
 }
 
-function WorkflowCanvas({
+export function WorkflowCanvas({
   nodes,
   edges,
   selectedNodeId,
@@ -336,11 +339,12 @@ function WorkflowCanvas({
   }, [onMove, zoom])
 
   const nodeWidth = 248
-  const nodeHeight = (node: Node) => node.type === "condition" ? 116 : node.kind === "reply_with_ai" ? 148 : 104
+  const triggerNode = nodes.find((node) => node.type === "trigger")
+  const modelMenuEnabled = triggerNode?.config.catalogModelMenu === true
+  const nodeHeight = (node: Node) => node.type === "condition" ? 116 : node.kind === "reply_with_ai" ? 148 : node.kind === "send_catalog" && modelMenuEnabled ? 180 : 104
   const positionOf = (nodeId: string) => positions[nodeId] ?? { x: 100, y: 120 }
   const stageWidth = Math.max(1500, ...nodes.map((node) => positionOf(node.id).x + nodeWidth + 180))
   const stageHeight = Math.max(1000, ...nodes.map((node) => positionOf(node.id).y + nodeHeight(node) + 180))
-  const triggerNode = nodes.find((node) => node.type === "trigger")
   const normalizedSearch = pickerSearch.trim().toLowerCase()
   const visibleTemplates = blockTemplates.filter((template) => {
     const categoryMatches = !pickerCategory || template.category === pickerCategory
@@ -540,6 +544,8 @@ function WorkflowCanvas({
                 ? String(node.config.text || "Defina o texto para comparar")
                 : node.kind === "send_message"
                   ? String(node.config.text || "Configure a mensagem").slice(0, 68)
+                  : node.kind === "send_catalog"
+                    ? "Produtos aprovados e autorizados"
                     : node.kind === "lead_status"
                       ? `Status: ${leadStatuses.find(([value]) => value === node.config.status)?.[1] ?? "Quente"}`
                       : node.kind === "private_note"
@@ -550,6 +556,13 @@ function WorkflowCanvas({
                             ? "Fim deste caminho"
                             : "Configure esta etapa no painel"}
               </div>
+              {node.kind === "send_catalog" && modelMenuEnabled && (
+                <div className="workflow-catalog-menu-step">
+                  <small>APÓS O CATÁLOGO · AUTOMÁTICO</small>
+                  <b>Enviar menu dos modelos</b>
+                  <span>Selecionar ou digitar o nome</span>
+                </div>
+              )}
               {canEdit && (
                 <div className="workflow-node-actions" onPointerDown={(event) => event.stopPropagation()}>
                   <button
@@ -736,6 +749,8 @@ export default function Workflows({ canEdit, organizationId }: { canEdit: boolea
   const [items, setItems] = useState<Summary[]>([])
   const [activeId, setActiveId] = useState("")
   const [detail, setDetail] = useState<WorkflowDetail | null>(null)
+  const [catalogModels, setCatalogModels] = useState<Array<{ id: string; model: string; version: string | null }> | null>(null)
+  const [catalogModelsError, setCatalogModelsError] = useState("")
   const [selectedNodeId, setSelectedNodeId] = useState("")
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState("")
@@ -759,7 +774,7 @@ export default function Workflows({ canEdit, organizationId }: { canEdit: boolea
   const [createOpen, setCreateOpen] = useState(false)
   const [newName, setNewName] = useState("VIP Routing")
   const [newDescription, setNewDescription] = useState("Roteia conversas VIP para a equipe e direciona as demais à IA.")
-  const [newTemplate, setNewTemplate] = useState<"default" | "goo">("default")
+  const [newTemplate, setNewTemplate] = useState<"default" | "goo" | "menus" | "goo-menus">("default")
   const [zoom, setZoom] = useState(1)
   const [connectionSource, setConnectionSource] = useState<{ nodeId: string; handle?: "true" | "false" } | null>(null)
   const [inspectorOpen, setInspectorOpen] = useState(false)
@@ -815,6 +830,20 @@ export default function Workflows({ canEdit, organizationId }: { canEdit: boolea
 
   useEffect(() => { void loadList() }, [loadList])
   useEffect(() => { void loadDetail(activeId) }, [activeId, loadDetail])
+  const viewingCatalogMenu = detail?.definition.nodes.some((node) => node.id === selectedNodeId && node.kind === "send_catalog") &&
+    detail.definition.nodes.some((node) => node.type === "trigger" && node.config.catalogModelMenu === true)
+  useEffect(() => {
+    if (!viewingCatalogMenu) return
+    let active = true
+    setCatalogModels(null)
+    setCatalogModelsError("")
+    api<{ products: Array<{ id: string; model: string; version: string | null; status: string; authorized: boolean }> }>("/api/catalog/products")
+      .then(({ products }) => {
+        if (active) setCatalogModels(products.filter((product) => product.status === "approved" && product.authorized))
+      })
+      .catch((e) => { if (active) setCatalogModelsError(errorMessage(e)) })
+    return () => { active = false }
+  }, [viewingCatalogMenu, selectedNodeId, organizationId])
 
   const visibleItems = useMemo(
     () => items.filter((item) => {
@@ -1002,7 +1031,7 @@ export default function Workflows({ canEdit, organizationId }: { canEdit: boolea
         body: {
           name: newName.trim(),
           description: newDescription.trim(),
-          definition: newTemplate === "goo" ? GOO_THEO_WORKFLOW : DEFAULT_WORKFLOW,
+          definition: newTemplate === "menus" || newTemplate === "goo-menus" ? createMenuTemplate(newTemplate === "goo-menus") : newTemplate === "goo" ? GOO_THEO_WORKFLOW : DEFAULT_WORKFLOW,
         },
       })
       setCreateOpen(false)
@@ -1333,10 +1362,34 @@ export default function Workflows({ canEdit, organizationId }: { canEdit: boolea
                           </label>
                         )}
                         {node.type === "trigger" && (
+                          <>
+                          <label><span><input type="checkbox" checked={node.config.automationOnly === true} disabled={!canEdit} onChange={(event) => updateConfig(node, "automationOnly", event.target.checked)} /> Atendimento por menus, sem IA</span>
+                            <small className="muted">Funciona sem chave de IA e tem prioridade sobre o assistente. Após o catálogo, conecte um menu final: o envio aguarda o catálogo completo. Ative apenas um fluxo deste tipo por empresa.</small>
+                          </label>
                           <label><span><input type="checkbox" checked={node.config.workflowManagesWelcome === true} disabled={!canEdit} onChange={(event) => updateConfig(node, "workflowManagesWelcome", event.target.checked)} /> O fluxo substitui a saudação e o catálogo iniciais automáticos</span>
                             <small className="muted">Ative apenas quando o fluxo tiver seu próprio menu de boas-vindas.</small>
                           </label>
+                          <label><span><input type="checkbox" checked={node.config.catalogModelMenu === true} disabled={!canEdit} onChange={(event) => updateConfig(node, "catalogModelMenu", event.target.checked)} /> Enviar menu de modelos após o catálogo automático</span>
+                            <small className="muted">Usa os produtos aprovados e autorizados enviados; mais de 10 modelos são divididos em listas.</small>
+                          </label>
+                          </>
                         )}
+                        {node.kind === "send_catalog" && (() => {
+                          const trigger = detail.definition.nodes.find((item) => item.type === "trigger")
+                          const enabled = trigger?.config.catalogModelMenu === true
+                          return <>
+                            <label><span><input type="checkbox" checked={enabled} disabled={!canEdit || !trigger} onChange={(event) => { if (trigger) updateConfig(trigger, "catalogModelMenu", event.target.checked) }} /> Enviar menu dos modelos após o catálogo</span>
+                              <small className="muted">Esta opção vale para os catálogos automáticos da empresa enquanto este fluxo estiver publicado. O envio é feito pela fila, após o aceite dos produtos.</small>
+                            </label>
+                            {enabled && <>
+                              <p className="muted">O cliente recebe listas com os modelos aprovados e autorizados e pode tocar em um nome ou digitá-lo. O WhatsApp permite até 10 opções por lista.</p>
+                              {catalogModelsError ? <p className="auth-error" role="alert">Não foi possível carregar os modelos: {catalogModelsError}</p>
+                                : catalogModels === null ? <p className="muted">Carregando modelos...</p>
+                                : catalogModels.length ? <><b>Modelos disponíveis agora ({catalogModels.length})</b><ul>{catalogModels.map((product) => <li key={product.id}>{product.model}{product.version ? ` ${product.version}` : ""}</li>)}</ul><small className="muted">A lista é definida no momento em que o catálogo é colocado na fila.</small></>
+                                : <p className="muted">Não há modelos aprovados e autorizados no catálogo.</p>}
+                            </>}
+                          </>
+                        })()}
                         {node.kind === "menu_choice" && (
                           <label>ID da opção escolhida
                             <input className="mt-1 w-full" value={String(node.config.choice ?? "")} maxLength={60} disabled={!canEdit} onChange={(event) => updateConfig(node, "choice", event.target.value)} />
@@ -1523,11 +1576,13 @@ export default function Workflows({ canEdit, organizationId }: { canEdit: boolea
             <form className="workflow-create-form" onSubmit={(event) => void createWorkflow(event)}>
               <label>Modelo
                 <select value={newTemplate} onChange={(event) => {
-                  const template = event.target.value === "goo" ? "goo" : "default"
+                  const template = event.target.value as typeof newTemplate
                   setNewTemplate(template)
-                  setNewName(template === "goo" ? "Theo - Atendimento e catálogo" : "VIP Routing")
-                  setNewDescription(template === "goo" ? "Menu de atendimento, catálogo sob demanda e encaminhamento para a equipe." : "Roteia conversas VIP para a equipe e direciona as demais à IA.")
+                  setNewName(template === "goo-menus" ? "Goo Elétricos - Atendimento sem IA" : template === "menus" ? "Atendimento por menus - Sem IA" : template === "goo" ? "Theo - Atendimento e catálogo" : "VIP Routing")
+                  setNewDescription(template === "menus" || template === "goo-menus" ? "Atendimento sem IA: menus, catálogo completo, pagamento, financiamento, pós-venda e equipe. Personalize as informações antes de publicar." : template === "goo" ? "Menu de atendimento, catálogo sob demanda e encaminhamento para a equipe." : "Roteia conversas VIP para a equipe e direciona as demais à IA.")
                 }}>
+                  <option value="menus">Atendimento por menus — Sem IA</option>
+                  <option value="goo-menus">Exemplo Goo Elétricos — Sem IA</option>
                   <option value="default">Roteamento VIP</option>
                   <option value="goo">Theo - GoO Elétricos</option>
                 </select>

@@ -163,11 +163,19 @@ export function validateWorkflowDefinition(
   if (triggers[0]!.config.workflowManagesWelcome !== undefined &&
       typeof triggers[0]!.config.workflowManagesWelcome !== "boolean")
     return { error: "A configuração de saudação do fluxo deve ser verdadeira ou falsa." }
+  if (triggers[0]!.config.catalogModelMenu !== undefined &&
+      typeof triggers[0]!.config.catalogModelMenu !== "boolean")
+    return { error: "A configuração do menu de modelos deve ser verdadeira ou falsa." }
   if (triggers[0]!.config.workflowManagesWelcome === true &&
       (triggers[0]!.kind !== "message_received" ||
         !nodes.some((node) => node.type === "action" && node.kind === "send_list") ||
         !nodes.some((node) => node.type === "condition" && node.kind === "first_message")))
     return { error: "Para substituir a saudação inicial, use o gatilho de mensagem, a condição de primeiro contato e uma ação de menu." }
+  if (triggers[0]!.config.automationOnly !== undefined && typeof triggers[0]!.config.automationOnly !== "boolean")
+    return { error: "O modo sem IA deve ser verdadeiro ou falso." }
+  if (triggers[0]!.config.automationOnly === true &&
+      (triggers[0]!.kind !== "message_received" || nodes.some(node => node.kind === "reply_with_ai")))
+    return { error: "O atendimento sem IA exige o gatilho de mensagem e não permite ações de IA." }
   const edges: WorkflowEdge[] = []
   const edgeIds = new Set<string>()
   for (const rawEdge of raw.edges) {
@@ -210,6 +218,14 @@ export function validateWorkflowDefinition(
       return { error: "Cada condição precisa ter caminhos verdadeiro e falso." }
   }
 
+  if (triggers[0]!.config.automationOnly === true) {
+    for (const catalog of nodes.filter(node => node.kind === "send_catalog")) {
+      const following = outgoing.get(catalog.id) ?? []
+      const menu = nodes.find(node => node.id === following[0]?.target)
+      if (following.length !== 1 || menu?.kind !== "send_list" || (outgoing.get(menu.id)?.length ?? 0) > 0)
+        return { error: "No modo sem IA, conecte o catálogo a um menu final. Ele será enviado após o catálogo completo." }
+    }
+  }
   const root = triggers[0]!
   const visiting = new Set<string>()
   const visited = new Set<string>()

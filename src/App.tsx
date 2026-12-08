@@ -38,6 +38,7 @@ import Leads from "./Leads"
 
 import Plans from "./Plans"
 import SalesPage from "./SalesPage"
+import CommercialDashboard from "./CommercialDashboard"
 import Support from "./Support"
 
 import WhatsAppSettings from "./WhatsAppSettings"
@@ -580,7 +581,7 @@ function Shell({
       ? `${Math.round((metrics.sold / metrics.leads) * 100)}%`
       : "—"
 
-  const revenue = leads.reduce((sum, l) => sum + (l.saleCents ?? 0), 0)
+  const revenue = metrics?.salesRevenueCents ?? 0
 
   const followUps = leads
     .filter((l) => l.followUpAt && l.status !== "sold" && l.status !== "lost")
@@ -788,7 +789,7 @@ function Shell({
 
                   [
                     "Vendas",
-                    String(metrics?.sold ?? 0),
+                    String(metrics?.salesCount ?? 0),
                     revenue ? money(revenue) : "Nenhuma venda informada",
                   ],
 
@@ -805,6 +806,7 @@ function Shell({
                   </article>
                 ))}
               </div>
+              <CommercialDashboard canEdit={me.role === "admin" || me.role === "manager"} />
               <div className="grid">
                 <section className="panel">
                   <div className="panel-title">
