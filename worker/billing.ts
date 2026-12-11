@@ -15,7 +15,7 @@ export type Cycle = "monthly" | "annual"
 export const PLAN_PRICES: Record<string, { name: string; cents: number }> = {
   essencial: { name: "Essencial", cents: 11900 },
   pro: { name: "Pro", cents: 21900 },
-  scale: { name: "Scale", cents: 24900 },
+  scale: { name: "Scale", cents: 35900 },
 }
 
 export type Subscription = {
@@ -23,7 +23,7 @@ export type Subscription = {
   plan: string
   endsAt: string | null
   daysLeft: number
-  features: { catalog: boolean; channels: boolean }
+  features: { catalog: boolean; channels: boolean; whatsapp: boolean }
   seatLimit: number
   overSeatLimit: boolean
 }
@@ -40,6 +40,7 @@ export function planEntitlements(
     features: {
       catalog: valid && (full || plan === "pro" || plan === "scale"),
       channels: valid && (full || plan === "scale"),
+      whatsapp: valid && (full || plan === "pro" || plan === "scale"),
     },
     seatLimit: full || (valid && plan === "scale") ? 5 : 3,
   }
@@ -97,6 +98,9 @@ export const hasAccess = async (env: Env, organizationId: string) =>
 
 export const canUseChannels = async (env: Env, organizationId: string) =>
   (await subscriptionFor(env, organizationId)).features.channels
+
+export const canUseWhatsApp = async (env: Env, organizationId: string) =>
+  (await subscriptionFor(env, organizationId)).features.whatsapp
 
 async function createInfinitePayLink(
   env: Env,

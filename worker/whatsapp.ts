@@ -1,5 +1,5 @@
 import type { Env, Session } from "./index"
-import { canUseChannels } from "./billing"
+import { canUseChannels, canUseWhatsApp } from "./billing"
 
 import { autoReply, classifyLead, requestHuman, startPrivateFinancingHandoff, TALK_TO_HUMAN_ID } from "./ai"
 
@@ -38,6 +38,11 @@ const json = (data: unknown, status = 200) =>
   })
 
 const uid = () => crypto.randomUUID()
+
+const canSendWhatsApp = (env: Env, auth: Session) =>
+  auth.role === "ai"
+    ? canUseChannels(env, auth.organizationId)
+    : canUseWhatsApp(env, auth.organizationId)
 
 const enc = new TextEncoder()
 
@@ -3654,7 +3659,7 @@ export async function sendFile(
 
   aiReplyKey?: string,
 ) {
-  if (!(await canUseChannels(env, auth.organizationId)))
+  if (!(await canSendWhatsApp(env, auth)))
     return json({ error: "O atendimento não está incluído no plano atual." }, 403)
   if (aiReplyKey && auth.role !== "ai")
     return json({ error: "Chave de idempotência reservada à IA." }, 403)
@@ -3914,7 +3919,7 @@ export async function sendFile(
         409,
       )
 
-    if (!(await canUseChannels(env, auth.organizationId)))
+    if (!(await canSendWhatsApp(env, auth)))
       return fail("plan_feature_required", "O atendimento não está incluído no plano atual.", 403)
 
     result = await graphFetch(
@@ -4027,7 +4032,7 @@ export async function sendText(
     list?: { button: string; rows: Array<{ id: string; title: string; description?: string }> }
   } = {},
 ) {
-  if (!(await canUseChannels(env, auth.organizationId)))
+  if (!(await canSendWhatsApp(env, auth)))
     return json({ error: "O atendimento não está incluído no plano atual." }, 403)
   if (options.aiReplyKey && auth.role !== "ai")
     return json({ error: "Chave de idempotência reservada à IA." }, 403)
@@ -4211,7 +4216,7 @@ export async function sendText(
     if (options.beforeSend && !(await options.beforeSend(messageId)))
       return fail("conversation_changed", "A conversa mudou antes da retomada.", 409)
 
-    if (!(await canUseChannels(env, auth.organizationId)))
+    if (!(await canSendWhatsApp(env, auth)))
       return fail("plan_feature_required", "O atendimento não está incluído no plano atual.", 403)
 
     result = await graphFetch(
@@ -4820,6 +4825,9 @@ export async function whatsappRoutes(
 
   if (match[2] === "assignment" && request.method === "POST") {
     const body = await request.json<{ assignedTo?: unknown }>()
+
+    if (body.assignedTo === null && !(await canUseChannels(env, org)))
+      return json({ error: "O assistente de IA não está incluído no plano atual." }, 403)
 
     if (
       body.assignedTo !== null &&

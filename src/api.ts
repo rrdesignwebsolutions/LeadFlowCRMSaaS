@@ -1,4 +1,4 @@
-export type Subscription = { status: "trialing" | "active" | "expired"; plan: string; endsAt: string | null; daysLeft: number; features: { catalog: boolean; channels: boolean }; seatLimit: number; overSeatLimit: boolean };
+export type Subscription = { status: "trialing" | "active" | "expired"; plan: string; endsAt: string | null; daysLeft: number; features: { catalog: boolean; channels: boolean; whatsapp: boolean }; seatLimit: number; overSeatLimit: boolean };
 export type Me = { name: string; email: string; organization: string; organizationId: string; role: string; subscription: Subscription };
 export type Metrics = { leads: number; qualified: number; hot: number; sold: number; active: number; seats: number; seatLimit: number; salesRevenueCents: number; salesCount: number };
 export type Lead = {

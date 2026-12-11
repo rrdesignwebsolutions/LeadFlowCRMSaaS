@@ -63,6 +63,10 @@ Com `0039_private_financing_handoff.sql`, a transferência de financiamento é o
 
 Os links recorrentes do painel não comunicam confirmação, cancelamento ou renovação ao CRM: essas operações exigem conciliação manual. Quando `INFINITEPAY_API_KEY` está configurada, o sistema usa a API de checkout avulso, não cobrança recorrente. A migração para assinaturas Asaas ainda não está implementada; não divulgue ativação recorrente automática até implementar e validar os eventos no Sandbox.
 
+### Homologação Asaas
+
+O arquivo `wrangler.asaas-sandbox.toml` aponta para um Worker e banco D1 separados da produção. Configure `ASAAS_API_KEY` como secret apenas nesse Worker, usando uma chave do ambiente Sandbox. Não reutilize dados de clientes nem configure credenciais Sandbox no Worker de produção. O cliente Asaas e a criação/cancelamento de um checkout de teste foram validados, mas ainda faltam integração com o app, webhooks, conciliação, alterações de plano e homologação de pagamentos. Esse ambiente ainda não está pronto para contratação.
+
 ## Planos e teste
 
 Execute as migrações antes de publicar o Worker. A migração `0045_plan_entitlements.sql` adiciona a opção de limitar um teste ao plano escolhido. Testes normais de 7 dias têm todos os recursos e até 5 usuários. No Essencial, ficam disponíveis CRM e relatórios; no Pro, acrescenta-se catálogo; no Scale, também canais, IA e fluxos. Essencial e Pro permitem 3 usuários ativos, Scale permite 5. Acima do limite, o administrador precisa desativar membros antes de retomar o uso.
