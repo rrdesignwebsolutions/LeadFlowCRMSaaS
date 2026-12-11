@@ -1,4 +1,5 @@
 import type { Env, Session } from "./index"
+import { canUseChannels } from "./billing"
 
 import { autoReply, classifyLead, requestHuman, startPrivateFinancingHandoff, TALK_TO_HUMAN_ID } from "./ai"
 
@@ -6,6 +7,7 @@ import { effectiveLeadStatus } from "./lead-status"
 
 import { executeInboundWorkflows } from "./workflows"
 import { runMenuAutomation } from "./menu-automation"
+import { enqueueLeadClassification } from "./lead-classification-jobs"
 
 import { applyPriorityForm } from "./priority-form"
 import { registerFinancingRequest } from "./financing-request"
@@ -1564,6 +1566,12 @@ export async function processWhatsAppJob(env: Env, jobId: string) {
   if (!job) return
 
   try {
+    if (!(await canUseChannels(env, job.organizationId))) {
+      await env.DB.prepare(
+        "UPDATE whatsapp_processing_jobs SET status='completed',locked_until=NULL,error_summary='Recurso indisponível no plano atual.',updated_at=CURRENT_TIMESTAMP WHERE id=? AND status='processing'",
+      ).bind(jobId).run()
+      return
+    }
     console.info("whatsapp_ai_job_started", {
       organizationId: job.organizationId,
 
@@ -1584,13 +1592,36 @@ export async function processWhatsAppJob(env: Env, jobId: string) {
 
     await applyPriorityForm(env, job.organizationId, job.conversationId, job.inboundExternalId)
 
+    const classificationSetting = await env.DB.prepare(
+      "SELECT lead_classification_enabled enabled FROM ai_settings WHERE organization_id=?",
+    )
+      .bind(job.organizationId)
+      .first<{ enabled: number }>()
+    const classificationOnly = classificationSetting?.enabled === 1
+    if (classificationOnly) {
+      try {
+        await enqueueLeadClassification(
+          env,
+          job.organizationId,
+          job.conversationId,
+          job.inboundExternalId,
+        )
+      } catch (error) {
+        console.error("lead_classification_enqueue_failed", {
+          organizationId: job.organizationId,
+          conversationId: job.conversationId,
+          error: error instanceof Error ? error.message : "Erro desconhecido",
+        })
+      }
+    }
+
     if (await runMenuAutomation(env, job.organizationId, job.conversationId, job.inboundExternalId)) {
       await env.DB.prepare("UPDATE whatsapp_processing_jobs SET status='completed',locked_until=NULL,error_summary=NULL,updated_at=CURRENT_TIMESTAMP WHERE id=? AND status='processing'")
         .bind(jobId).run()
       return
     }
 
-    if (await registerFinancingRequest(env, job.organizationId, job.conversationId, job.inboundExternalId)) {
+    if (!classificationOnly && await registerFinancingRequest(env, job.organizationId, job.conversationId, job.inboundExternalId)) {
       const settings = await env.DB.prepare(
         "SELECT financing_private_handoff_enabled enabled FROM ai_settings WHERE organization_id=?",
       ).bind(job.organizationId).first<{ enabled: number }>()
@@ -1615,15 +1646,14 @@ export async function processWhatsAppJob(env: Env, jobId: string) {
       return
     }
 
-    let replied = await autoReply(
-      env,
-
-      job.organizationId,
-
-      job.conversationId,
-
-      job.inboundExternalId,
-    )
+    let replied = classificationOnly
+      ? false
+      : await autoReply(
+          env,
+          job.organizationId,
+          job.conversationId,
+          job.inboundExternalId,
+        )
 
     if (!replied) {
       const workflowOutcome = await executeInboundWorkflows(
@@ -1654,7 +1684,7 @@ export async function processWhatsAppJob(env: Env, jobId: string) {
       replied = workflowOutcome.sentMessage || workflowOutcome.assignedHuman
     }
 
-    if (!replied)
+    if (!replied && !classificationOnly)
       await classifyLead(
         env,
 
@@ -3624,6 +3654,8 @@ export async function sendFile(
 
   aiReplyKey?: string,
 ) {
+  if (!(await canUseChannels(env, auth.organizationId)))
+    return json({ error: "O atendimento não está incluído no plano atual." }, 403)
   if (aiReplyKey && auth.role !== "ai")
     return json({ error: "Chave de idempotência reservada à IA." }, 403)
 
@@ -3882,6 +3914,9 @@ export async function sendFile(
         409,
       )
 
+    if (!(await canUseChannels(env, auth.organizationId)))
+      return fail("plan_feature_required", "O atendimento não está incluído no plano atual.", 403)
+
     result = await graphFetch(
       env,
 
@@ -3992,6 +4027,8 @@ export async function sendText(
     list?: { button: string; rows: Array<{ id: string; title: string; description?: string }> }
   } = {},
 ) {
+  if (!(await canUseChannels(env, auth.organizationId)))
+    return json({ error: "O atendimento não está incluído no plano atual." }, 403)
   if (options.aiReplyKey && auth.role !== "ai")
     return json({ error: "Chave de idempotência reservada à IA." }, 403)
 
@@ -4173,6 +4210,9 @@ export async function sendText(
 
     if (options.beforeSend && !(await options.beforeSend(messageId)))
       return fail("conversation_changed", "A conversa mudou antes da retomada.", 409)
+
+    if (!(await canUseChannels(env, auth.organizationId)))
+      return fail("plan_feature_required", "O atendimento não está incluído no plano atual.", 403)
 
     result = await graphFetch(
       env,

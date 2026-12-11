@@ -100,14 +100,20 @@ function isMeResponse(value: unknown): value is Me {
   const record = value as Record<string, unknown>
   const subscription = record.subscription
   if (!subscription || typeof subscription !== "object") return false
-  const status = (subscription as Record<string, unknown>).status
+  const sub = subscription as Record<string, unknown>
+  const status = sub.status
+  const features = sub.features
   return (
     typeof record.name === "string" &&
     typeof record.email === "string" &&
     typeof record.organization === "string" &&
     typeof record.organizationId === "string" &&
     typeof record.role === "string" &&
-    (status === "trialing" || status === "active" || status === "expired")
+    (status === "trialing" || status === "active" || status === "expired") &&
+    !!features && typeof features === "object" &&
+    typeof (features as Record<string, unknown>).catalog === "boolean" &&
+    typeof (features as Record<string, unknown>).channels === "boolean" &&
+    typeof sub.overSeatLimit === "boolean"
   )
 }
 
@@ -216,7 +222,7 @@ function WorkspaceApp() {
       setBootstrapError("")
       setMe(current)
 
-      if (current.subscription.status === "expired") {
+      if (current.subscription.status === "expired" || current.subscription.overSeatLimit) {
         setMetrics(null)
         setLeads([])
         setLoadError("")
@@ -341,6 +347,16 @@ function WorkspaceApp() {
   if (me.subscription.status === "expired")
     return <Locked me={me} reload={load} onLogout={logout} />
 
+  if (me.subscription.overSeatLimit)
+    return <div style={{ maxWidth: 1000, margin: "0 auto", padding: "24px 16px" }}>
+      <button className="button secondary" onClick={logout}><LogOut size={16} /> Sair</button>
+      <p className="callout" role="alert">
+        A equipe excede o limite de {me.subscription.seatLimit} usuários do plano.
+        {me.role === "admin" ? " Desative membros até ficar dentro do limite para liberar o acesso." : " Peça ao administrador para ajustar a equipe."}
+      </p>
+      {me.role === "admin" && <TeamView meRole={me.role} onChanged={load} />}
+    </div>
+
   return (
     <Shell
       key={`${me.organizationId}:${me.email}`}
@@ -424,7 +440,14 @@ function Shell({
   refreshLeads: () => Promise<void>
   onLogout: () => void
 }) {
-  const [view, setView] = useState<View>(() => readWorkspaceView(me.organizationId))
+  const { catalog, channels } = me.subscription.features
+  const canOpen = (next: View) =>
+    (!["catalog", "campaigns"].includes(next) || catalog) &&
+    (!["inbox", "webchat", "email", "quick-replies", "agent", "workflows", "onboarding"].includes(next) || channels)
+  const [view, setView] = useState<View>(() => {
+    const saved = readWorkspaceView(me.organizationId)
+    return canOpen(saved) ? saved : "overview"
+  })
   const [inboxTarget, setInboxTarget] = useState<Conversation | null>(null)
 
   const [sidebar, setSidebar] = useState(false)
@@ -444,6 +467,7 @@ function Shell({
   const refreshing = useRef(false)
 
   const go = (next: View) => {
+    if (!canOpen(next)) return
     setInboxTarget(null)
     setView(next)
     saveWorkspaceView(me.organizationId, next)
@@ -541,6 +565,7 @@ function Shell({
   }, [me.organizationId])
 
   useEffect(() => {
+    if (!channels) return
     void refreshWa()
 
     const timer = setInterval(() => {
@@ -548,7 +573,13 @@ function Shell({
     }, 20000)
 
     return () => clearInterval(timer)
-  }, [refreshWa])
+  }, [refreshWa, channels])
+
+  useEffect(() => {
+    if ((!catalog && ["catalog", "campaigns"].includes(view)) ||
+        (!channels && ["inbox", "webchat", "email", "quick-replies", "agent", "workflows", "onboarding"].includes(view)))
+      setView("overview")
+  }, [catalog, channels, view])
 
   useEffect(() => {
     if (view !== "leads") return
@@ -626,12 +657,12 @@ function Shell({
           </span>
           <span>
             <b>{me.organization}</b>
-            <small>Plano inicial</small>
+            <small>{me.subscription.status === "trialing" ? "Teste grátis" : `Plano ${me.subscription.plan}`}</small>
           </span>
         </div>
         <nav aria-label="Navegação principal">
           <span className="nav-label">TRABALHO</span>
-          {work.map((item) => (
+          {work.filter((item) => canOpen(item.id)).map((item) => (
             <button
               key={item.id}
               className={view === item.id ? "nav-item active" : "nav-item"}
@@ -651,13 +682,13 @@ function Shell({
             <UsersRound size={19} />
             <span>Equipe</span>
           </button>
-          <button
+          {channels && <button
             className={view === "onboarding" ? "nav-item active" : "nav-item"}
             onClick={() => go("onboarding")}
           >
             <ListChecks size={19} />
             <span>Configuração inicial</span>
-          </button>
+          </button>}
           <button
             className={view === "plans" ? "nav-item active" : "nav-item"}
             onClick={() => go("plans")}
@@ -682,7 +713,7 @@ function Shell({
         </nav>
         <div className="sidebar-foot">
           <div className="plan-line">
-            <span>Plano inicial</span>
+            <span>{me.subscription.status === "trialing" ? "Teste grátis" : `Plano ${me.subscription.plan}`}</span>
             <b>
               {metrics
                 ? `${metrics.seats} de ${metrics.seatLimit} usuários`
@@ -727,7 +758,7 @@ function Shell({
               {humanRequests.length} {humanRequests.length === 1 ? "conversa precisa" : "conversas precisam"} da equipe
             </button>
           )}
-          {notificationPermission === "default" && (
+          {channels && notificationPermission === "default" && (
             <button className="text-button human-alert-button" onClick={() => {
               void Notification.requestPermission().then((permission) => {
                 setNotificationPermission(permission)
@@ -842,7 +873,7 @@ function Shell({
                     </p>
                   )}
                 </section>
-                <section className="panel">
+                {channels && <section className="panel">
                   <div className="panel-title">
                     <div>
                       <h2>Integrações</h2>
@@ -878,7 +909,7 @@ function Shell({
                       ? "Abrir caixa de entrada"
                       : "Conectar WhatsApp"}
                   </button>
-                </section>
+                </section>}
               </div>
             </>
           )}
@@ -890,10 +921,10 @@ function Shell({
               loadError={loadError || leadsRefreshError}
               onChanged={reload}
               canImport={me.role === "admin" || me.role === "manager"}
-              onOpenConversation={(conversation) => {
+              onOpenConversation={channels ? (conversation) => {
                 go("inbox")
                 setInboxTarget(conversation)
-              }}
+              } : undefined}
             />
           )}
           {view === "webchat" && (
@@ -991,10 +1022,10 @@ function Shell({
                 onSaved={onBranding}
                 companyName={me.organization}
               />
-              <WhatsAppSettings
+              {channels && <WhatsAppSettings
                 isAdmin={me.role === "admin"}
                 onChanged={reload}
-              />
+              />}
             </>
           )}
           {view === "support" && <Support email={me.email} />}

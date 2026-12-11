@@ -14,7 +14,7 @@ export type Cycle = "monthly" | "annual"
 
 export const PLAN_PRICES: Record<string, { name: string; cents: number }> = {
   essencial: { name: "Essencial", cents: 11900 },
-  pro: { name: "Pro", cents: 14900 },
+  pro: { name: "Pro", cents: 21900 },
   scale: { name: "Scale", cents: 24900 },
 }
 
@@ -23,6 +23,26 @@ export type Subscription = {
   plan: string
   endsAt: string | null
   daysLeft: number
+  features: { catalog: boolean; channels: boolean }
+  seatLimit: number
+  overSeatLimit: boolean
+}
+
+export function planEntitlements(
+  status: Subscription["status"],
+  plan: string,
+  restrictedTrial: boolean,
+  exempt = false,
+) {
+  const full = exempt || (status === "trialing" && !restrictedTrial)
+  const valid = status !== "expired" || exempt
+  return {
+    features: {
+      catalog: valid && (full || plan === "pro" || plan === "scale"),
+      channels: valid && (full || plan === "scale"),
+    },
+    seatLimit: full || (valid && plan === "scale") ? 5 : 3,
+  }
 }
 
 const escapeHtml = (value: string) =>
@@ -38,7 +58,8 @@ export async function subscriptionFor(
   organizationId: string,
 ): Promise<Subscription> {
   const row = await env.DB.prepare(
-    `SELECT s.status, s.plan, s.period_ends_at endsAt,
+    `SELECT s.status, s.plan, s.period_ends_at endsAt, s.trial_plan_restricted restrictedTrial,
+        (SELECT COUNT(*) FROM organization_members WHERE organization_id=s.organization_id AND status='active') activeMembers,
         COALESCE(s.period_ends_at > CURRENT_TIMESTAMP, 0) valid,
         COALESCE(CAST(julianday(s.period_ends_at) - julianday('now') AS REAL), 0) days,
         EXISTS(SELECT 1 FROM organization_members m JOIN users u ON u.id = m.user_id
@@ -53,26 +74,29 @@ export async function subscriptionFor(
       valid: number
       days: number
       exempt: number
+      restrictedTrial: number
+      activeMembers: number
     }>()
 
-  if (!row) return { status: "expired", plan: "starter", endsAt: null, daysLeft: 0 }
-
-  if (row.exempt)
-    return { status: "active", plan: row.plan, endsAt: row.endsAt, daysLeft: 9999 }
-
-  if (!row.valid)
-    return { status: "expired", plan: row.plan, endsAt: row.endsAt, daysLeft: 0 }
-
+  if (!row) return { status: "expired", plan: "starter", endsAt: null, daysLeft: 0, overSeatLimit: false, ...planEntitlements("expired", "starter", false) }
+  const status = row.exempt ? "active" : !row.valid ? "expired" :
+    row.status === "active" ? "active" : row.status === "trialing" ? "trialing" : "expired"
+  const entitlements = planEntitlements(status, row.plan, row.restrictedTrial === 1, !!row.exempt)
   return {
-    status: row.status === "active" ? "active" : "trialing",
+    status,
     plan: row.plan,
     endsAt: row.endsAt,
-    daysLeft: Math.max(1, Math.ceil(row.days)),
+    daysLeft: row.exempt ? 9999 : status === "expired" ? 0 : Math.max(1, Math.ceil(row.days)),
+    ...entitlements,
+    overSeatLimit: !row.exempt && row.activeMembers > entitlements.seatLimit,
   }
 }
 
 export const hasAccess = async (env: Env, organizationId: string) =>
   (await subscriptionFor(env, organizationId)).status !== "expired"
+
+export const canUseChannels = async (env: Env, organizationId: string) =>
+  (await subscriptionFor(env, organizationId)).features.channels
 
 async function createInfinitePayLink(
   env: Env,

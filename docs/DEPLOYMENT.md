@@ -56,12 +56,18 @@ Com `0039_private_financing_handoff.sql`, a transferência de financiamento é o
 
 ## Assinaturas recorrentes — InfinitePay
 
-1. No app InfinitePay, habilite as assinaturas/Planos e Recorrências e crie um plano mensal para cada faixa exibida em **Planos** (Essencial R$ 119, Pro R$ 149 e Scale R$ 249).
+1. No app InfinitePay, habilite as assinaturas/Planos e Recorrências e crie um plano mensal para cada faixa exibida em **Planos** (Essencial R$ 119, Pro R$ 219 e Scale R$ 249).
 2. Configure os links públicos de inscrição nas vars `INFINITEPAY_ESSENCIAL_URL`, `INFINITEPAY_PRO_URL` e `INFINITEPAY_SCALE_URL` de `wrangler.toml`. Eles não são credenciais; segredos nunca devem ser colocados nessas vars.
 3. Só links HTTPS de `infinitepay.io` são aceitos. A aba **Planos** habilita os botões à medida que cada link é configurado. O checkout e o recebimento acontecem na InfinitePay.
 4. Antes de divulgar, confirme no painel que valores, periodicidade, meios de pagamento, parcelamento e renovação correspondem aos cards do CRM. Não envie links de inscrição de planos com preço diferente do exibido.
 
-Esta integração usa os links recorrentes criados no painel, não a API de checkout de pagamento avulso. Os meios de pagamento disponíveis dependem das opções habilitadas para cada cobrança na InfinitePay. A confirmação, cancelamento e renovação da assinatura devem ser acompanhados no painel InfinitePay; o CRM não sincroniza eventos nem aplica limites por plano. Não anuncie ativação automática ou controle de acesso por assinatura até implementar e validar um mecanismo oficial de eventos/consulta para recorrências.
+Os links recorrentes do painel não comunicam confirmação, cancelamento ou renovação ao CRM: essas operações exigem conciliação manual. Quando `INFINITEPAY_API_KEY` está configurada, o sistema usa a API de checkout avulso, não cobrança recorrente. A migração para assinaturas Asaas ainda não está implementada; não divulgue ativação recorrente automática até implementar e validar os eventos no Sandbox.
+
+## Planos e teste
+
+Execute as migrações antes de publicar o Worker. A migração `0045_plan_entitlements.sql` adiciona a opção de limitar um teste ao plano escolhido. Testes normais de 7 dias têm todos os recursos e até 5 usuários. No Essencial, ficam disponíveis CRM e relatórios; no Pro, acrescenta-se catálogo; no Scale, também canais, IA e fluxos. Essencial e Pro permitem 3 usuários ativos, Scale permite 5. Acima do limite, o administrador precisa desativar membros antes de retomar o uso.
+
+Para restringir um teste específico, confirme primeiro a identidade e o ID único da empresa; em seguida atualize exclusivamente sua assinatura com `plan='pro'` e `trial_plan_restricted=1`, somente se ainda estiver em teste. Não altere `period_ends_at`: o prazo restante deve ser preservado. A migração não identifica nem modifica clientes automaticamente.
 
 ## Meta — checklist manual obrigatório
 
@@ -144,4 +150,6 @@ O gatilho permite ativar o modo sem IA. Esse modo não aceita ações de IA, tem
 
 No modo sem IA, conecte cada ação de catálogo a um menu final. A fila guarda uma cópia desse menu no momento do pedido. O catálogo considera os produtos aprovados e autorizados da empresa, sem inventar preços ou estoque. Falhas e resultados incertos aparecem nos registros de envio. A solicitação de simulação pausa o atendimento para a equipe orientar a coleta segura dos dados; não executa uma análise de crédito.
 
-Valide o modelo no simulador antes da ativação e faça uma conversa com o número de teste da empresa após o deploy. Não houve deploy ou migração remota automática nesta alteração.
+Com `0043_menu_automation_sessions.sql`, cada atendimento por menus mantém uma sessão por conversa. O prazo inicial é de 30 minutos, editável no gatilho; ao expirar, o Worker envia a mensagem configurada e resolve a conversa. Uma nova mensagem do cliente reinicia o fluxo pela saudação, inclusive para contatos com histórico anterior à publicação. A escolha de atendimento humano transfere o controle e não é encerrada pelo temporizador. A opção **Encerrar atendimento** fecha a sessão imediatamente. O cron de um minuto processa expirações.
+
+Aplique as migrações pendentes e publique o Worker antes de ativar o fluxo. Valide o modelo no simulador e faça uma conversa com o número de teste da empresa; nenhuma conta ou conversa é ativada automaticamente pela criação do modelo.

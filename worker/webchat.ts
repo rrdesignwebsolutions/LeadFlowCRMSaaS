@@ -1,5 +1,6 @@
 import type { Env, Session } from "./index"
 import { replyToWebchat } from "./ai"
+import { canUseChannels } from "./billing"
 
 const json = (data: unknown, status = 200, headers: HeadersInit = {}) =>
   new Response(JSON.stringify(data), {
@@ -167,6 +168,8 @@ export async function webchatPublicRoutes(
   const cors = corsHeaders(origin!)
   if (request.method === "OPTIONS")
     return new Response(null, { status: 204, headers: cors })
+  if (!(await canUseChannels(env, settings.organizationId)))
+    return json({ error: "O chat do site não está disponível." }, 403, cors)
   if (!settings.enabled) return json({ error: "O chat do site está desativado." }, 404, cors)
 
   const route = url.pathname.slice("/api/widget/public/".length)
@@ -279,12 +282,8 @@ async function processWebchatJob(env: Env, jobId: string) {
     }>()
   if (!job) return
   try {
-    await replyToWebchat(
-      env,
-      job.organizationId,
-      job.sessionId,
-      job.inboundMessageId,
-    )
+    if (await canUseChannels(env, job.organizationId))
+      await replyToWebchat(env, job.organizationId, job.sessionId, job.inboundMessageId)
     await env.DB.prepare(
       `UPDATE webchat_jobs SET status='completed',locked_until=NULL,
        error_summary=NULL,updated_at=CURRENT_TIMESTAMP WHERE id=?`,

@@ -1,4 +1,5 @@
 import type { Env, Session } from "./index"
+import { canUseChannels } from "./billing"
 import { fetchInboundMessageMedia, sendText } from "./whatsapp"
 import { escapeHtml, sendNotificationEmail } from "./verification"
 import { createFinancingOffer } from "./financing-request"
@@ -768,6 +769,7 @@ export async function processPendingReferenceLearning(env: Env) {
 
   for (const reference of references.results) {
     try {
+      if (!(await canUseChannels(env, reference.organizationId))) continue
       await processReferenceLearningOrganization(
         env,
         reference.organizationId,
@@ -2180,11 +2182,27 @@ const classifySchema = {
 
 // Atualiza a temperatura do lead a cada mensagem do cliente, sem responder.
 // Roda mesmo com a IA pausada (humano atendendo), em handoff ou desligada.
+export function redactLeadPersonalData(text: string) {
+  return text
+    .replace(
+      /(^|[\r\n])\s*(nome completo|nome|cpf|celular(?: com ddd)?|telefone|e-?mail|cep|data de nascimento|renda)\s*:\s*[^\r\n]*/gim,
+      "$1$2: [dado pessoal redigido]",
+    )
+    .replace(/\b[\w.+-]+@[\w.-]+\.[a-z]{2,}\b/gi, "[e-mail redigido]")
+    .replace(/\b\d{3}[.\s]?\d{3}[.\s]?\d{3}[-.\s]?\d{2}\b/g, "[CPF redigido]")
+    .replace(/\b(?:\+?55\s*)?(?:\(?\d{2}\)?\s*)?9?\d{4}[-.\s]?\d{4}\b/g, "[telefone redigido]")
+    .replace(/\b\d{5}-?\d{3}\b/g, "[CEP redigido]")
+    .replace(/\b\d{1,2}[/-]\d{1,2}[/-]\d{2,4}\b/g, "[data redigida]")
+    .replace(/\bR\$\s?[\d.,]+/gi, "[valor redigido]")
+    .replace(/\b(?:meu nome(?: completo)? é|me chamo)\s+\p{Lu}[\p{L}'’-]*(?:\s+\p{Lu}[\p{L}'’-]*){0,3}/giu, "[nome redigido]")
+}
+
 export async function classifyLead(
   env: Env,
   organizationId: string,
   conversationId: string,
   inboundExternalId: string,
+  allowMedia = true,
 ) {
   if (!env.OPENAI_API_KEY) return
 
@@ -2237,7 +2255,7 @@ export async function classifyLead(
     organizationId,
     conversationId,
     last,
-    companySettings?.mediaProcessingEnabled === 1,
+    allowMedia && companySettings?.mediaProcessingEnabled === 1,
   )
   if (!mediaContext) return
 
@@ -2285,12 +2303,12 @@ ${knowledge || "(vazia)"}`,
         content: [
           {
             type: "input_text",
-            text: `Dados atuais do lead: ${JSON.stringify(lead ?? {})}\n\nConversa (mais antiga primeiro):\n${history
+            text: `Dados atuais do lead: ${redactLeadPersonalData(JSON.stringify(lead ?? {}))}\n\nConversa (mais antiga primeiro):\n${history
               .map(
                 (m) =>
                   `${
                     m.direction === "inbound" ? "CLIENTE" : "ATENDENTE"
-                  }: ${m.body}`,
+                  }: ${redactLeadPersonalData(m.body)}`,
               )
               .join("\n")}\n\nClassifique o lead no formato JSON pedido.`,
           },
@@ -2521,7 +2539,8 @@ export async function aiRoutes(
       `SELECT enabled,assistant_name assistantName,instructions,
        media_processing_enabled mediaProcessingEnabled,recommended_product_photo_enabled recommendedProductPhotoEnabled,followup_enabled followupEnabled,followup_sequence_enabled followupSequenceEnabled,followup_include_existing followupIncludeExisting,financing_private_handoff_enabled financingPrivateHandoffEnabled,response_style responseStyle,
        business_description businessDescription,language,
-       learning_enabled learningEnabled,learning_reference_user_id learningReferenceUserId
+       learning_enabled learningEnabled,learning_reference_user_id learningReferenceUserId,
+       lead_classification_enabled leadClassificationEnabled
        FROM ai_settings WHERE organization_id=?`,
     )
       .bind(org)
@@ -2540,6 +2559,7 @@ export async function aiRoutes(
         language: string
         learningEnabled: number
         learningReferenceUserId: string | null
+        leadClassificationEnabled: number
       }>()
     const referenceOptions = await env.DB.prepare(
       `SELECT u.id,u.name,m.status
@@ -2582,6 +2602,7 @@ export async function aiRoutes(
         language: settings?.language ?? "pt-BR",
         learningEnabled: !!settings?.learningEnabled,
         learningReferenceUserId: settings?.learningReferenceUserId ?? null,
+        leadClassificationEnabled: !!settings?.leadClassificationEnabled,
       },
       learning: {
         profile: learning?.profile ?? "",
@@ -2641,13 +2662,28 @@ export async function aiRoutes(
       typeof body.followupIncludeExisting === "boolean" ? (body.followupIncludeExisting ? 1 : 0) : null
     const financingPrivateHandoffEnabled =
       typeof body.financingPrivateHandoffEnabled === "boolean" ? (body.financingPrivateHandoffEnabled ? 1 : 0) : null
+    const leadClassificationEnabled =
+      typeof body.leadClassificationEnabled === "boolean"
+        ? (body.leadClassificationEnabled ? 1 : 0)
+        : null
     const currentLearning = await env.DB.prepare(
       `SELECT learning_enabled learningEnabled,
-         learning_reference_user_id referenceUserId
+         learning_reference_user_id referenceUserId,
+         lead_classification_enabled leadClassificationEnabled
        FROM ai_settings WHERE organization_id=?`,
     )
       .bind(org)
-      .first<{ learningEnabled: number; referenceUserId: string | null }>()
+      .first<{ learningEnabled: number; referenceUserId: string | null; leadClassificationEnabled: number }>()
+    const classificationOnly =
+      leadClassificationEnabled === null
+        ? currentLearning?.leadClassificationEnabled === 1
+        : leadClassificationEnabled === 1
+    if (classificationOnly && !env.OPENAI_API_KEY)
+      return json(
+        { error: "Configure OPENAI_API_KEY no Worker antes de ativar a classificação silenciosa." },
+        400,
+      )
+    const assistantEnabled = classificationOnly ? 0 : body.enabled === true ? 1 : 0
     const referenceProvided = Object.prototype.hasOwnProperty.call(
       body,
       "learningReferenceUserId",
@@ -2689,8 +2725,8 @@ export async function aiRoutes(
       `INSERT INTO ai_settings(
          organization_id,enabled,assistant_name,instructions,media_processing_enabled,
          response_style,business_description,language,recommended_product_photo_enabled,followup_enabled,followup_enabled_at,
-         learning_enabled,learning_reference_user_id,followup_sequence_enabled,followup_include_existing,financing_private_handoff_enabled
-       ) VALUES(?,?,?,?,?,?,?,?,COALESCE(?,0),COALESCE(?,0),CASE WHEN ?=1 THEN strftime('%Y-%m-%dT%H:%M:%fZ','now') ELSE NULL END,?,?,COALESCE(?,0),COALESCE(?,0),COALESCE(?,0))
+         learning_enabled,learning_reference_user_id,followup_sequence_enabled,followup_include_existing,financing_private_handoff_enabled,lead_classification_enabled
+       ) VALUES(?,?,?,?,?,?,?,?,COALESCE(?,0),COALESCE(?,0),CASE WHEN ?=1 THEN strftime('%Y-%m-%dT%H:%M:%fZ','now') ELSE NULL END,?,?,COALESCE(?,0),COALESCE(?,0),COALESCE(?,0),COALESCE(?,0))
        ON CONFLICT(organization_id) DO UPDATE SET
          enabled=excluded.enabled,assistant_name=excluded.assistant_name,
          instructions=excluded.instructions,
@@ -2701,6 +2737,7 @@ export async function aiRoutes(
          followup_sequence_enabled=CASE WHEN ? IS NULL THEN ai_settings.followup_sequence_enabled ELSE excluded.followup_sequence_enabled END,
          followup_include_existing=CASE WHEN ? IS NULL THEN ai_settings.followup_include_existing ELSE excluded.followup_include_existing END,
          financing_private_handoff_enabled=CASE WHEN ? IS NULL THEN ai_settings.financing_private_handoff_enabled ELSE excluded.financing_private_handoff_enabled END,
+         lead_classification_enabled=CASE WHEN ? IS NULL THEN ai_settings.lead_classification_enabled ELSE excluded.lead_classification_enabled END,
          learning_enabled=excluded.learning_enabled,
          learning_reference_user_id=excluded.learning_reference_user_id,
          response_style=excluded.response_style,
@@ -2709,7 +2746,7 @@ export async function aiRoutes(
     )
       .bind(
         org,
-        body.enabled === true ? 1 : 0,
+        assistantEnabled,
         name,
         instructions,
         body.mediaProcessingEnabled === true ? 1 : 0,
@@ -2724,6 +2761,7 @@ export async function aiRoutes(
         followupSequenceEnabled,
         followupIncludeExisting,
         financingPrivateHandoffEnabled,
+        leadClassificationEnabled,
         recommendedProductPhotoEnabled,
         followupEnabled,
         followupEnabled,
@@ -2731,6 +2769,7 @@ export async function aiRoutes(
         followupSequenceEnabled,
         followupIncludeExisting,
         financingPrivateHandoffEnabled,
+        leadClassificationEnabled,
       )
       .run()
 

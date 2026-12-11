@@ -48,7 +48,7 @@ function NewLead({ onClose, onSaved }: { onClose: () => void; onSaved: () => voi
   );
 }
 
-function LeadDetail({ lead, onClose, onSaved, onOpenConversation, openingConversation, conversationError }: { lead: Lead; onClose: () => void; onSaved: () => void; onOpenConversation: () => void; openingConversation: boolean; conversationError: string }) {
+function LeadDetail({ lead, onClose, onSaved, onOpenConversation, openingConversation, conversationError }: { lead: Lead; onClose: () => void; onSaved: () => void; onOpenConversation?: () => void; openingConversation: boolean; conversationError: string }) {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [selling, setSelling] = useState(false);
@@ -98,7 +98,7 @@ function LeadDetail({ lead, onClose, onSaved, onOpenConversation, openingConvers
   return (
     <Modal title={lead.name ?? lead.phone} onClose={onClose}>
       <p className="muted">{lead.phone}{lead.email ? ` · ${lead.email}` : ""}</p>
-      {!selling && <div className="lead-detail-conversation">
+      {!selling && onOpenConversation && <div className="lead-detail-conversation">
         <button type="button" className="button secondary" onClick={onOpenConversation} disabled={openingConversation}><MessageCircle size={16} /> {openingConversation ? "Buscando conversa..." : "Abrir conversa"}</button>
         {conversationError && <p className="auth-error" role="alert">{conversationError}</p>}
       </div>}
@@ -220,13 +220,15 @@ function ScoreBadge({ score, showSource = false }: { score: number | null; showS
   return <span className={`score-badge ${tone}`} title="Probabilidade de compra estimada pela IA (0 a 100)">{showSource ? `Nota da IA: ${score}` : `${score} · ${label}`}</span>;
 }
 
-export default function Leads({ organizationId, leads, loadError, onChanged, canImport, onOpenConversation }: { organizationId: string; leads: Lead[]; loadError: string; onChanged: () => void; canImport: boolean; onOpenConversation: (conversation: Conversation) => void }) {
+export default function Leads({ organizationId, leads, loadError, onChanged, canImport, onOpenConversation }: { organizationId: string; leads: Lead[]; loadError: string; onChanged: () => void; canImport: boolean; onOpenConversation?: (conversation: Conversation) => void }) {
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState("all");
   const [sort, setSort] = useState<SortOption[]>(() => readLeadSort(organizationId));
   const [draftSort, setDraftSort] = useState<SortOption[]>(sort);
   const [sortError, setSortError] = useState("");
   const [creating, setCreating] = useState(false);
+  const [exportOpen, setExportOpen] = useState(false);
+  const [exportFilters, setExportFilters] = useState<string[]>([]);
   const [openId, setOpenId] = useState<string | null>(null);
   const [importing, setImporting] = useState(false);
   const [importMessage, setImportMessage] = useState("");
@@ -246,7 +248,7 @@ export default function Leads({ organizationId, leads, loadError, onChanged, can
         setConversationError({ leadId: lead.id, message: "Nenhuma conversa de WhatsApp encontrada para este lead." });
         return;
       }
-      onOpenConversation(results[0]);
+      onOpenConversation?.(results[0]);
     } catch (e) {
       setConversationError({ leadId: lead.id, message: errorMessage(e) });
     } finally {
@@ -334,6 +336,77 @@ export default function Leads({ organizationId, leads, loadError, onChanged, can
     return sortLeads(leads.filter((l) => (filter === "all" || l.status === filter)
       && (!q || `${l.name ?? ""} ${l.phone} ${l.email ?? ""} ${l.productInterest ?? ""}`.toLowerCase().includes(q))), sort);
   }, [leads, query, filter, sort]);
+  const exportOptions = [
+    { key: "all", label: "Todos os leads" },
+    { key: "category:hot", label: "Quentes" },
+    { key: "category:warm", label: "Mornos" },
+    { key: "category:cold", label: "Frios" },
+    { key: "category:unscored", label: "Sem classificação" },
+    ...Object.entries(statusLabels)
+      .filter(([status]) => status !== "hot" && status !== "sold")
+      .map(([status, label]) => ({ key: `status:${status}`, label: `Etapa: ${label}` })),
+    { key: "status:sold", label: "Vendas registradas" },
+  ];
+  const exportLeads = useMemo(() => {
+    if (exportFilters.includes("all")) return leads;
+    return leads.filter((lead) => exportFilters.some((selected) => {
+      if (selected.startsWith("category:"))
+        return leadCategory(lead) === selected.slice("category:".length);
+      if (selected.startsWith("status:"))
+        return lead.status === selected.slice("status:".length);
+      return false;
+    }));
+  }, [leads, exportFilters]);
+
+  function downloadCsv() {
+    if (!exportLeads.length) return;
+    const headers = [
+      "Nome",
+      "Telefone",
+      "E-mail",
+      "Produto de interesse",
+      "Etapa",
+      "Classificação",
+      "Pontuação IA",
+      "Valor da venda (R$)",
+      "Origem",
+      "Criado em",
+    ];
+    const categoryLabels: Record<string, string> = {
+      hot: "Quente",
+      warm: "Morno",
+      cold: "Frio",
+      unscored: "Sem classificação",
+    };
+    const csvCell = (value: string | number | null) => {
+      const text = String(value ?? "");
+      const safeText = /^[=+\-@\t\r]/.test(text) ? `'${text}` : text;
+      return `"${safeText.replace(/"/g, '""')}"`;
+    };
+    const rows = exportLeads.map((lead) => [
+      lead.name,
+      lead.phone,
+      lead.email,
+      lead.productInterest,
+      statusLabels[lead.status] ?? lead.status,
+      categoryLabels[leadCategory(lead)] ?? "",
+      lead.aiScore,
+      lead.saleCents === null ? "" : (lead.saleCents / 100).toFixed(2),
+      lead.source,
+      new Date(lead.createdAt).toLocaleString("pt-BR"),
+    ]);
+    const csv = [headers, ...rows].map((row) => row.map(csvCell).join(";")).join("\r\n");
+    const blob = new Blob([`\uFEFF${csv}`], { type: "text/csv;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = `leads-${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    URL.revokeObjectURL(url);
+    setExportOpen(false);
+  }
 
   function toggleSort(option: typeof sortOptions[number]) {
     setDraftSort((current) => {
@@ -363,6 +436,7 @@ export default function Leads({ organizationId, leads, loadError, onChanged, can
         <div className="flex flex-wrap gap-2">
           <button className="button" onClick={() => setCreating(true)}><Plus size={18} /> Novo lead</button>
           {canImport && <>
+            <button className="button secondary" onClick={() => { setExportFilters([]); setExportOpen(true); }}>Exportar CSV</button>
             <button className="button secondary" onClick={() => importInput.current?.click()} disabled={importing}><Upload size={16} /> {importing ? "Importando..." : "Importar CSV"}</button>
             <input ref={importInput} type="file" accept=".csv,text/csv" hidden onChange={(event) => void importCsv(event)} />
           </>}
@@ -450,7 +524,34 @@ export default function Leads({ organizationId, leads, loadError, onChanged, can
         </div>
       </section>
       {creating && <NewLead onClose={() => setCreating(false)} onSaved={onChanged} />}
-      {open && <LeadDetail lead={open} onClose={() => setOpenId(null)} onSaved={onChanged} onOpenConversation={() => void openConversation(open)} openingConversation={openingId !== null} conversationError={conversationError?.leadId === open.id ? conversationError.message : ""} />}
+      {open && <LeadDetail lead={open} onClose={() => setOpenId(null)} onSaved={onChanged} onOpenConversation={onOpenConversation ? () => void openConversation(open) : undefined} openingConversation={openingId !== null} conversationError={conversationError?.leadId === open.id ? conversationError.message : ""} />}
+      {exportOpen && <Modal title="Exportar leads em CSV" onClose={() => setExportOpen(false)}>
+        <div className="space-y-4">
+          <p className="text-sm text-slate-500">Selecione uma ou mais opções. Se marcar várias, serão exportados os leads que correspondam a qualquer uma delas.</p>
+          <div className="grid gap-2 sm:grid-cols-2">
+            {exportOptions.map(({ key, label }) => <label key={key} className="flex cursor-pointer items-center gap-2 rounded-lg border border-slate-200 px-3 py-2 text-sm">
+              <input
+                type="checkbox"
+                checked={exportFilters.includes(key)}
+                onChange={(event) => {
+                  const checked = event.currentTarget.checked;
+                  setExportFilters((current) => {
+                    if (checked && key === "all") return ["all"];
+                    if (!checked) return current.filter((value) => value !== key);
+                    return [...current.filter((value) => value !== "all"), key];
+                  });
+                }}
+              />
+              <span>{label}</span>
+            </label>)}
+          </div>
+          <div className="flex items-center justify-between gap-3">
+            <button className="button secondary" onClick={() => setExportFilters([])}>Limpar seleção</button>
+            <span className="text-sm text-slate-500">{exportFilters.length ? `${exportLeads.length} leads encontrados` : "Selecione ao menos uma opção"}</span>
+          </div>
+          <button className="button" onClick={downloadCsv} disabled={!exportLeads.length}>Baixar CSV</button>
+        </div>
+      </Modal>}
     </>
   );
 }

@@ -1,6 +1,7 @@
 import type { Env, Session } from "./index"
 
 import { decryptToken, encryptToken } from "./whatsapp"
+import { canUseChannels } from "./billing"
 
 const json = (data: unknown, status = 200) =>
   new Response(JSON.stringify(data), {
@@ -715,6 +716,7 @@ export async function syncAllGmailAccounts(env: Env) {
 
   for (const account of accounts.results) {
     try {
+      if (!(await canUseChannels(env, account.organizationId))) continue
       await syncAccount(env, account)
     } catch (error) {
       const message =
@@ -789,7 +791,8 @@ export async function gmailOAuthCallback(
 
       .first()
 
-    if (!member) return redirectToApp(env, "error")
+    if (!member || !(await canUseChannels(env, savedState.organizationId)))
+      return redirectToApp(env, "error")
 
     const tokenResponse = await fetch(GOOGLE_TOKEN_URL, {
       method: "POST",

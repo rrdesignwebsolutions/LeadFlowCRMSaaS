@@ -15,6 +15,7 @@ function setup() {
       VALUES('admin','admin@example.com','Admin','hash','salt');
   `)
   const env = {
+    OPENAI_API_KEY: "test-key",
     DB: {
       prepare(sql: string) {
         let args: unknown[] = []
@@ -43,6 +44,22 @@ function setup() {
 }
 
 describe("consentimento de processamento de mídia", () => {
+  it("supports silent lead classification without enabling AI replies", async () => {
+    const { db, call } = setup()
+
+    await call("PUT", { enabled: true, leadClassificationEnabled: true })
+    expect(db.prepare("SELECT enabled,lead_classification_enabled FROM ai_settings").get())
+      .toMatchObject({ enabled: 0, lead_classification_enabled: 1 })
+    expect(await (await call("GET"))?.json()).toMatchObject({
+      settings: { enabled: false, leadClassificationEnabled: true },
+    })
+
+    await call("PUT", { enabled: true, leadClassificationEnabled: false })
+    expect(db.prepare("SELECT enabled,lead_classification_enabled FROM ai_settings").get())
+      .toMatchObject({ enabled: 1, lead_classification_enabled: 0 })
+    db.close()
+  })
+
   it("configura sequência e inclusão de conversas existentes por empresa", async () => {
     const { db, call } = setup()
     expect(await (await call("GET"))?.json()).toMatchObject({ settings: { followupSequenceEnabled: false, followupIncludeExisting: false } })

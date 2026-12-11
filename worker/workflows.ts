@@ -48,6 +48,8 @@ export type WorkflowHooks = {
   sendMessage: (text: string, idempotencyKey: string) => Promise<void>
   sendList?: (text: string, list: { button: string; rows: Array<{ id: string; title: string }> }, idempotencyKey: string) => Promise<void>
   sendCatalog?: (continuation?: { workflowId: string; text: string; button: string; rows: Array<{ id: string; title: string }> }) => Promise<void>
+  endAutomationSession?: () => Promise<void>
+  handoffAutomationSession?: () => Promise<void>
 }
 
 const parse = (value: string): WorkflowDefinition | null => {
@@ -129,6 +131,7 @@ async function loadRuntimeContext(
   organizationId: string,
   conversationId: string,
   inboundExternalId: string,
+  automationStart = false,
 ): Promise<RuntimeContext | null> {
   const row = await env.DB.prepare(
     `SELECT m.body message,m.type messageType,m.context_json contextJson,
@@ -182,7 +185,7 @@ async function loadRuntimeContext(
     contactName: row.contactName,
     aiState: row.aiState,
     assignedTo: row.assignedTo,
-    firstMessage: row.firstInbound === inboundExternalId,
+    firstMessage: automationStart || row.firstInbound === inboundExternalId,
     menuChoice,
   }
 }
@@ -351,6 +354,10 @@ async function executeWorkflow(
       } else if (node.kind === "send_message") {
         const text = interpolate(asText(node.config.text, 4096), context)
         await hooks.sendMessage(text, `workflow:${runId}:${node.id}`)
+        if (root.config.automationOnly === true && node.config.endAutomationSession === true) {
+          if (!hooks.endAutomationSession) throw new Error("Encerramento da sessão automatizada indisponível.")
+          await hooks.endAutomationSession()
+        }
         sentMessage = true
         await writeStep(env, organizationId, runId, node, "completed", {
           accepted: true,
@@ -477,6 +484,10 @@ async function executeWorkflow(
         await writeStep(env, organizationId, runId, node, "completed", {
           assigned: !!assigneeId,
         })
+        if (root.config.automationOnly === true && assignedHuman) {
+          if (!hooks.handoffAutomationSession) throw new Error("Transferência da sessão automatizada indisponível.")
+          await hooks.handoffAutomationSession()
+        }
         if (assignedHuman) break
       } else if (node.kind === "reply_with_ai") {
         const skip = skipSimpleGreeting(node, context)
@@ -533,12 +544,14 @@ export async function executeInboundWorkflows(
   inboundExternalId: string,
   hooks: WorkflowHooks,
   automationOnly = false,
+  automationStart = false,
 ) {
   const context = await loadRuntimeContext(
     env,
     organizationId,
     conversationId,
     inboundExternalId,
+    automationStart,
   )
   if (!context) return { matched: false, sentMessage: false, assignedHuman: false, continueAfterSend: false }
 

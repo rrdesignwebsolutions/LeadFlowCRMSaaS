@@ -16,6 +16,7 @@ function setup() {
     db.exec(readFileSync(join("migrations", file), "utf8"))
   db.exec(`
     INSERT INTO organizations(id,name,slug) VALUES('org','Loja','loja');
+    INSERT INTO subscriptions(id,organization_id,status,plan,period_ends_at) VALUES('sub','org','active','scale',datetime('now','+30 days'));
     INSERT INTO users(id,email,name,password_hash,password_salt) VALUES('user','user@example.test','Usuário','hash','salt');
     INSERT INTO contacts(id,organization_id,phone_e164) VALUES('contact','org','15551234567');
     INSERT INTO integrations(id,organization_id,provider,status,phone_number_id,external_account_id) VALUES('integration','org','meta_whatsapp','connected','98765','12345');
@@ -67,6 +68,19 @@ function setup() {
 }
 
 describe("ações da caixa de entrada", () => {
+  it("não executa IA nem fluxo de mensagens quando o plano não inclui atendimento", async () => {
+    const { db, env } = setup()
+    db.exec("UPDATE subscriptions SET plan='pro' WHERE organization_id='org'")
+    db.exec("INSERT INTO whatsapp_processing_jobs(id,organization_id,conversation_id,inbound_external_id) VALUES('blocked','org','conv','wamid')")
+    const fetchMock = vi.fn()
+    vi.stubGlobal("fetch", fetchMock)
+    await processWhatsAppJob(env, "blocked")
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(db.prepare("SELECT status FROM whatsapp_processing_jobs WHERE id='blocked'").get()).toMatchObject({ status: "completed" })
+    expect((await sendText(env, { userId: "", organizationId: "org", role: "ai" }, "conv", "Teste")).status).toBe(403)
+    db.close()
+  })
+
   it("avisa a equipe e pausa antes de pedir dados; protege mensagens seguintes e bloqueia a retomada da IA", async () => {
     const { db, env, call } = setup()
     env.ENCRYPTION_KEY = btoa("01234567890123456789012345678901")
@@ -284,7 +298,8 @@ describe("ações da caixa de entrada", () => {
   })
   it("grava mensagem indisponível e código da Meta no banco", async () => {
     const { db, env, call } = setup()
-    const after = vi.fn()
+    const jobs: Promise<unknown>[] = []
+    const after = vi.fn((job: Promise<unknown>) => { jobs.push(job) })
     db.exec("UPDATE contacts SET phone_e164='+15551234567' WHERE id='contact'")
     db.exec("DELETE FROM messages")
     await handleMetaPayload(env, {
@@ -320,6 +335,7 @@ describe("ações da caixa de entrada", () => {
         },
       ],
     })
+    await Promise.all(jobs)
     db.close()
   })
 

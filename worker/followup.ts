@@ -1,4 +1,5 @@
 import type { Env } from "./index"
+import { canUseChannels } from "./billing"
 import { generateConversationFollowup } from "./ai"
 import { sendText } from "./whatsapp"
 
@@ -158,6 +159,7 @@ export async function processConversationFollowups(env: Env, limit = 20) {
   ).bind(null, null, limit).all<SequenceCandidate>()
 
   for (const candidate of [...candidates.results, ...sequenceCandidates.results]) {
+    if (!(await canUseChannels(env, candidate.organizationId))) continue
     const sequence = isSequenceCandidate(candidate) ? candidate : null
     let jobId: string | null = null
     const eligible = (ignoreMessageId: string | null = null) => sequence

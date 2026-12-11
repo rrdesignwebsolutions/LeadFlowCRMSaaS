@@ -3,7 +3,7 @@ import { ArrowUpRight, Check, CreditCard, ShieldCheck, Sparkles } from "lucide-r
 import { api, errorMessage, money } from "./api";
 
 export type PlanId = "essencial" | "pro" | "scale";
-type BillingPlans = { available: PlanId[] };
+type BillingPlans = { available: PlanId[]; dynamic: boolean };
 
 export const plans: Array<{
   id: PlanId;
@@ -11,34 +11,39 @@ export const plans: Array<{
   price: number;
   description: string;
   features: string[];
+  seats: number;
   featured?: boolean;
 }> = [
   {
     id: "essencial",
     name: "Essencial",
     price: 11900,
-    description: "Para organizar o atendimento e não perder oportunidades.",
+    description: "Para organizar suas vendas e acompanhar oportunidades.",
     features: ["Funil de vendas e gestão de leads", "Relatórios comerciais", "Até 3 usuários"],
+    seats: 3,
   },
   {
     id: "pro",
     name: "Pro",
-    price: 14900,
-    description: "Para equipes que querem acelerar o acompanhamento.",
-    features: ["Tudo do Essencial", "Assistente de IA", "Integração oficial com WhatsApp", "Até 3 usuários"],
+    price: 21900,
+    description: "O CRM completo para vender com autonomia, sem chat ou automações.",
+    features: ["Tudo do Essencial", "Catálogo e recursos do CRM", "Sem chat, IA ou fluxos de atendimento", "Até 3 usuários"],
+    seats: 3,
   },
   {
     id: "scale",
     name: "Scale",
     price: 24900,
     description: "A experiência completa para sua equipe vender com mais organização.",
-    features: ["Tudo do Pro", "Acesso a todos os recursos atuais do CRM", "Até 3 usuários"],
+    features: ["Tudo do Pro", "Chat e canais de atendimento", "Assistente de IA e fluxos de atendimento", "Até 5 usuários"],
+    seats: 5,
     featured: true,
   },
 ];
 
 export default function Plans({ meRole }: { meRole: string }) {
   const [available, setAvailable] = useState<PlanId[]>([]);
+  const [dynamic, setDynamic] = useState(false);
   const [error, setError] = useState("");
   const [loadingPlan, setLoadingPlan] = useState<PlanId | null>(null);
   const [annual, setAnnual] = useState(false);
@@ -46,7 +51,7 @@ export default function Plans({ meRole }: { meRole: string }) {
 
   useEffect(() => {
     api<BillingPlans>("/api/billing/plans")
-      .then((result) => setAvailable(result.available))
+      .then((result) => { setAvailable(result.available); setDynamic(result.dynamic); })
       .catch((e) => setError(errorMessage(e)));
   }, []);
 
@@ -71,14 +76,14 @@ export default function Plans({ meRole }: { meRole: string }) {
         <div>
           <p className="eyebrow green">PLANOS AV FLOW</p>
           <h1>Escolha seu plano</h1>
-          <p>Assinatura mensal com pagamento processado diretamente pela InfinitePay.</p>
+          <p>Escolha o período de acesso. O pagamento é processado pela InfinitePay.</p>
         </div>
       </div>
       {error && <p className="auth-error" role="alert">{error}</p>}
       {!isAdmin && <p className="callout" role="status">Somente o administrador da empresa pode contratar ou alterar o plano.</p>}
       <div style={{ display: "flex", gap: 8, margin: "12px 0" }} role="group" aria-label="Periodicidade">
         <button className={annual ? "button secondary" : "button"} onClick={() => setAnnual(false)}>Mensal</button>
-        <button className={annual ? "button" : "button secondary"} onClick={() => setAnnual(true)}>Anual · 2 meses grátis</button>
+        <button className={annual ? "button" : "button secondary"} disabled={!dynamic} onClick={() => setAnnual(true)}>Anual · 2 meses grátis</button>
       </div>
       <div className="pricing-grid">
         {plans.map((plan) => (
@@ -89,7 +94,7 @@ export default function Plans({ meRole }: { meRole: string }) {
             <p className="pricing-price">{annual ? money(plan.price * 10) : money(plan.price)}<span>{annual ? "/ano" : "/mês"}</span></p>
             {annual && <p className="pricing-description">Equivale a {money(Math.round((plan.price * 10) / 12))}/mês · economia de {money(plan.price * 2)}</p>}
             <p className={plan.featured ? "pricing-per-user highlighted" : "pricing-per-user"}>
-              {money(Math.round(plan.price / 3))} por pessoa/mês · 3 usuários
+              {money(Math.round(plan.price / plan.seats))} por pessoa/mês · até {plan.seats} usuários
             </p>
             <ul>
               {plan.features.map((feature) => <li key={feature}><Check size={16} />{feature}</li>)}
@@ -120,7 +125,7 @@ export default function Plans({ meRole }: { meRole: string }) {
             <tbody>
               <tr><td>Pipedrive</td><td>~R$ 81</td><td>~R$ 243</td></tr>
               <tr><td>Kommo</td><td>~R$ 86–193</td><td>~R$ 258–579</td></tr>
-              <tr className="benchmark-highlight"><td><b>AV Flow Scale</b><span className="benchmark-tag">3 usuários incluídos</span></td><td><b>R$ 83</b></td><td><b>R$ 249</b><span className="benchmark-tag">Preço mensal</span></td></tr>
+              <tr className="benchmark-highlight"><td><b>AV Flow Scale</b><span className="benchmark-tag">Até 5 usuários incluídos</span></td><td><b>R$ 83</b></td><td><b>R$ 249</b><span className="benchmark-tag">Preço mensal para a equipe</span></td></tr>
             </tbody>
           </table>
         </div>
@@ -133,7 +138,7 @@ export default function Plans({ meRole }: { meRole: string }) {
         <span className="billing-icon"><ShieldCheck size={20} /></span>
         <div>
           <h3>Pagamento seguro pela InfinitePay</h3>
-          <p>Ao escolher um plano, você será direcionado à InfinitePay para concluir a contratação. Os pagamentos recorrentes e as opções disponíveis são apresentados com segurança na plataforma.</p>
+          <p>{dynamic ? "O pagamento é avulso e a renovação não é automática." : "A recorrência é cobrada pela InfinitePay; a ativação e renovação no AV Flow precisam de confirmação manual."}</p>
         </div>
       </section>
     </>

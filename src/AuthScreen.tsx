@@ -11,7 +11,7 @@ export default function AuthScreen({
   const params = new URLSearchParams(window.location.search);
   const inviteToken = params.get("invite") ?? "";
   const verifyToken = params.get("verify") ?? "";
-  const [mode, setMode] = useState<"login" | "register">(inviteToken || paidOrderNsu ? "register" : "login");
+  const [mode, setMode] = useState<"login" | "register">(inviteToken || paidOrderNsu || params.get("trial") === "1" ? "register" : "login");
   const [invite, setInvite] = useState<{ email: string; organization: string } | null>(null);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -106,6 +106,7 @@ export default function AuthScreen({
         </div>
         <h1>{invite ? `Entrar em ${invite.organization}` : register ? "Criar conta" : "Entrar"}</h1>
         {paidOrderNsu && register && <p className="muted">Pagamento confirmado. Crie sua conta para ativar o plano.</p>}
+        {!paidOrderNsu && !inviteToken && register && <p className="muted">Teste grátis por 7 dias com acesso a todos os recursos.</p>}
         {register && !inviteToken && <label>Empresa<input name="company" required autoComplete="organization" /></label>}
         {register && <label>Seu nome<input name="name" required autoComplete="name" /></label>}
         <label>E-mail<input name="email" type="email" required autoComplete="email" defaultValue={invite?.email} key={invite?.email} readOnly={!!invite} /></label>
@@ -114,7 +115,7 @@ export default function AuthScreen({
         </label>
         {error && <p className="auth-error" role="alert">{error}</p>}
         <button className="button" disabled={busy || (!!inviteToken && !invite)}>{busy ? "Aguarde..." : register ? (invite ? "Aceitar convite" : "Criar conta") : "Entrar"}</button>
-        {!inviteToken && paidOrderNsu && <button type="button" className="text-button" onClick={() => { setMode(register ? "login" : "register"); setError(""); }}>
+        {!inviteToken && <button type="button" className="text-button" onClick={() => { setMode(register ? "login" : "register"); setError(""); }}>
           {register ? "Já tenho conta" : "Criar uma conta"}
         </button>}
         <a className="text-button" href="/privacy.html" target="_blank" rel="noreferrer">Política de Privacidade</a>

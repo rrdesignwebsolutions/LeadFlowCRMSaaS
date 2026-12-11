@@ -1,7 +1,9 @@
 /// <reference types="@cloudflare/workers-types" />
 
 import { aiRoutes, processPendingReferenceLearning } from "./ai"
+import { processPendingLeadClassifications } from "./lead-classification-jobs"
 import { processConversationFollowups } from "./followup"
+import { processMenuAutomationTimeouts } from "./menu-automation"
 import { quickReplyRoutes } from "./quick-replies"
 import { effectiveLeadStatus } from "./lead-status"
 import { commercialRoutes, validOrigin } from "./commercial"
@@ -19,11 +21,11 @@ import {
   createCheckout,
   createPublicCheckout,
   dynamicBillingEnabled,
-  hasAccess,
   PLAN_PRICES,
   publicCheckoutStatus,
   sendBillingReminders,
   subscriptionFor,
+  TRIAL_DAYS,
 } from "./billing"
 import { cleanupInactiveAccounts } from "./cleanup"
 import {
@@ -255,14 +257,14 @@ async function authRoutes(request: Request, env: Env, path: string) {
       )
 
     const orderNsu = body.order_nsu?.trim() ?? ""
-    const order = await env.DB.prepare(
+    const order = orderNsu ? await env.DB.prepare(
       `SELECT status,claimed_organization_id claimedOrganizationId
        FROM public_checkout_orders WHERE order_nsu=?`,
     )
       .bind(orderNsu)
-      .first<{ status: string; claimedOrganizationId: string | null }>()
+      .first<{ status: string; claimedOrganizationId: string | null }>() : null
 
-    if (!order || order.status !== "paid")
+    if (orderNsu && (!order || order.status !== "paid"))
       return json(
         {
           error: "O cadastro só é liberado após a confirmação do pagamento de um plano.",
@@ -270,7 +272,7 @@ async function authRoutes(request: Request, env: Env, path: string) {
         },
         402,
       )
-    if (order.claimedOrganizationId)
+    if (order?.claimedOrganizationId)
       return json(
         { error: "Este pagamento já foi vinculado a uma conta.", code: "payment_used" },
         409,
@@ -285,7 +287,17 @@ async function authRoutes(request: Request, env: Env, path: string) {
       const password = await passwordHash(body.password!, salt)
       const company = body.company.trim()
       const companySlug = `${company.toLowerCase().replace(/[^a-z0-9]+/g, "-")}-${orgId.slice(0, 6)}`
-      const results = await env.DB.batch([
+      const results = await env.DB.batch(!orderNsu ? [
+        env.DB.prepare("INSERT INTO organizations(id,name,slug) VALUES(?,?,?)")
+          .bind(orgId, company, companySlug),
+        env.DB.prepare("INSERT INTO users(id,email,name,password_hash,password_salt) VALUES(?,?,?,?,?)")
+          .bind(userId, email, body.name.trim(), password, salt),
+        env.DB.prepare("INSERT INTO organization_members(organization_id,user_id,role) VALUES(?,?,'admin')")
+          .bind(orgId, userId),
+        env.DB.prepare(
+          "INSERT INTO subscriptions(id,organization_id,status,plan,period_ends_at) VALUES(?,?,'trialing','starter',datetime('now',?))",
+        ).bind(id(), orgId, `+${TRIAL_DAYS} days`),
+      ] : [
         env.DB.prepare(
           `UPDATE public_checkout_orders
            SET claimed_organization_id=?,claimed_at=CURRENT_TIMESTAMP
@@ -335,7 +347,7 @@ async function authRoutes(request: Request, env: Env, path: string) {
         ).bind(orgId, orderNsu, orgId),
       ])
 
-      if (!results[0]?.meta.changes)
+      if (orderNsu && !results[0]?.meta.changes)
         return json(
           { error: "Este pagamento já foi vinculado a uma conta.", code: "payment_used" },
           409,
@@ -480,8 +492,6 @@ async function authRoutes(request: Request, env: Env, path: string) {
   return null
 }
 
-const PLAN_USER_LIMIT = 3
-
 const ROLES = ["admin", "manager", "agent"]
 
 const LEAD_STATUSES = [
@@ -537,6 +547,12 @@ async function acceptInvite(
   const invite = await findInvite(env, body.inviteToken!)
 
   if (!invite) return json({ error: "Convite inválido ou expirado." }, 400)
+  const subscription = await subscriptionFor(env, invite.organizationId)
+  const members = await env.DB.prepare(
+    "SELECT COUNT(*) n FROM organization_members WHERE organization_id=? AND status='active'",
+  ).bind(invite.organizationId).first<{ n: number }>()
+  if (subscription.status === "expired" || (members?.n ?? 0) >= subscription.seatLimit)
+    return json({ error: "A empresa não possui uma vaga disponível no plano atual." }, 403)
 
   const userId = id(),
     salt = id()
@@ -811,6 +827,14 @@ async function api(
 
   if (!auth) return json({ error: "Não autenticado." }, 401)
 
+  const subscription = await subscriptionFor(env, auth.organizationId)
+  const isBillingOrAccount = url.pathname === "/api/me" || url.pathname === "/api/auth/logout" ||
+    url.pathname === "/api/support" || url.pathname.startsWith("/api/billing/")
+  const isTeamManagement = auth.role === "admin" &&
+    (url.pathname === "/api/team" || url.pathname.startsWith("/api/team/"))
+  if (subscription.status !== "expired" && subscription.overSeatLimit && !isBillingOrAccount && !isTeamManagement)
+    return json({ error: "A equipe excede o limite do plano. Peça ao administrador para ajustar os usuários.", code: "seat_limit_exceeded" }, 403)
+
   if (url.pathname === "/api/onboarding" && request.method === "GET") {
     const org = auth.organizationId
     const [
@@ -933,6 +957,7 @@ async function api(
         : Object.entries(links)
             .filter(([, value]) => isValidInfinitePayCheckoutUrl(value))
             .map(([planId]) => planId),
+      dynamic: dynamicBillingEnabled(env),
     })
   }
 
@@ -973,6 +998,8 @@ async function api(
         : json({ error: "Não foi possível abrir o pagamento agora. Tente novamente." }, 502)
     }
 
+    if (body.cycle === "annual")
+      return json({ error: "A cobrança anual ainda não está configurada." }, 503)
     const links = billingPlanUrls(env)
     const checkoutUrl = body.planId === "essencial"
       ? links.essencial
@@ -981,10 +1008,8 @@ async function api(
         : body.planId === "scale"
           ? links.scale
           : undefined
-
     if (!isValidInfinitePayCheckoutUrl(checkoutUrl))
       return json({ error: "O link recorrente deste plano ainda não foi configurado no sistema." }, 503)
-
     return json({ checkoutUrl })
   }
 
@@ -1010,7 +1035,7 @@ async function api(
         .bind(auth.userId, auth.organizationId)
         .first()
 
-    return json({ ...data, subscription: await subscriptionFor(env, auth.organizationId) })
+    return json({ ...data, subscription })
   }
 
   if (url.pathname === "/api/me/email" && request.method === "PUT") {
@@ -1050,7 +1075,7 @@ async function api(
     return json({ ok: true, email })
   }
 
-  if (!(await hasAccess(env, auth.organizationId)))
+  if (subscription.status === "expired")
     return json(
       {
         error: "Seu período de teste terminou. Assine um plano para continuar.",
@@ -1058,6 +1083,15 @@ async function api(
       },
       402,
     )
+
+  const path = url.pathname
+  const channelRoute = ["/api/ai", "/api/workflows", "/api/conversations", "/api/messages", "/api/integrations/whatsapp", "/api/widget", "/api/gmail", "/api/quick-replies"]
+    .some((prefix) => path === prefix || path.startsWith(`${prefix}/`))
+    || path === "/api/catalog/send"
+  const catalogRoute = path === "/api/catalog" || path.startsWith("/api/catalog/")
+  if ((channelRoute && !subscription.features.channels) ||
+      (catalogRoute && !subscription.features.catalog))
+    return json({ error: "Este recurso não está incluído no seu plano. Consulte os planos disponíveis.", code: "plan_feature_required" }, 403)
 
   const commercialResponse = await commercialRoutes(request, env, auth, url)
   if (commercialResponse) return commercialResponse
@@ -1075,7 +1109,7 @@ async function api(
 
     const seats = await seatsUsed(env, auth.organizationId)
 
-    return json({ ...metrics, seats, seatLimit: PLAN_USER_LIMIT })
+    return json({ ...metrics, seats, seatLimit: subscription.seatLimit })
   }
 
   if (url.pathname === "/api/reports") {
@@ -1501,7 +1535,7 @@ async function api(
       members: members.results,
       invites: invites.results,
       seats: await seatsUsed(env, auth.organizationId),
-      seatLimit: PLAN_USER_LIMIT,
+      seatLimit: subscription.seatLimit,
     })
   }
 
@@ -1532,9 +1566,9 @@ async function api(
       )
         return json({ error: "Já existe uma conta com esse e-mail." }, 409)
 
-      if ((await seatsUsed(env, auth.organizationId)) >= PLAN_USER_LIMIT)
+      if ((await seatsUsed(env, auth.organizationId)) >= subscription.seatLimit)
         return json(
-          { error: `O plano inicial permite até ${PLAN_USER_LIMIT} usuários.` },
+          { error: `Seu plano permite até ${subscription.seatLimit} usuários.` },
           403,
         )
 
@@ -1615,10 +1649,10 @@ async function api(
 
       if (
         body.status === "active" &&
-        (await seatsUsed(env, auth.organizationId)) >= PLAN_USER_LIMIT
+        (await seatsUsed(env, auth.organizationId)) >= subscription.seatLimit
       )
         return json(
-          { error: `O plano inicial permite até ${PLAN_USER_LIMIT} usuários.` },
+          { error: `Seu plano permite até ${subscription.seatLimit} usuários.` },
           403,
         )
 
@@ -1748,7 +1782,9 @@ export default {
     )
     ctx.waitUntil(processPendingProductVideos(env))
     ctx.waitUntil(processConversationFollowups(env))
+    ctx.waitUntil(processMenuAutomationTimeouts(env))
     ctx.waitUntil(processPendingWebchatJobs(env))
+    ctx.waitUntil(processPendingLeadClassifications(env))
     if (new Date(event.scheduledTime).getUTCMinutes() % 5 === 0) {
       ctx.waitUntil(syncAllGmailAccounts(env))
       ctx.waitUntil(processPendingReferenceLearning(env))

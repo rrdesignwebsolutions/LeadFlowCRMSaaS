@@ -83,7 +83,7 @@ const benefits = [
     title: "Feito para a equipe",
 
     description:
-      "Compartilhe o processo comercial com até três usuários incluídos nos planos.",
+      "Compartilhe o processo comercial com até três usuários no Essencial e Pro, ou cinco no Scale.",
   },
 ]
 
@@ -329,6 +329,9 @@ export default function SalesPage() {
                 <a className="sales-button secondary" href="#recursos">
                   Conhecer recursos <ArrowDown size={16} />
                 </a>
+                <a className="sales-button secondary" href="/?trial=1">
+                  Testar grátis por 7 dias
+                </a>
               </div>
               <div className="sales-trust-row">
                 <span>
@@ -336,7 +339,7 @@ export default function SalesPage() {
                   InfinitePay
                 </span>
                 <span>
-                  <UsersRound size={16} /> Até 3 usuários por plano
+                  <UsersRound size={16} /> Até 5 usuários no Scale
                 </span>
               </div>
             </div>
@@ -607,9 +610,8 @@ export default function SalesPage() {
                 <ChevronDown size={17} />
               </summary>
               <p>
-                Não. Primeiro você escolhe o plano e conclui o pagamento. Depois
-                que a InfinitePay confirmar a transação, o cadastro é liberado
-                nesta página.
+                Não. Você pode criar uma conta para testar todos os recursos por
+                7 dias ou escolher um plano e pagar antes do cadastro.
               </p>
             </details>
             <details>
@@ -639,8 +641,7 @@ export default function SalesPage() {
                 <ChevronDown size={17} />
               </summary>
               <p>
-                Os planos apresentados incluem até três usuários, conforme os
-                recursos descritos em cada plano.
+                Essencial e Pro incluem até três usuários; o Scale inclui até cinco.
               </p>
             </details>
           </div>

@@ -37,6 +37,7 @@ function setup() {
   db.exec(`
     INSERT INTO organizations(id,name,slug) VALUES
       ('org','Empresa','empresa'),('other','Outra','outra');
+    INSERT INTO subscriptions(id,organization_id,status,plan,period_ends_at) VALUES('sub','org','active','scale',datetime('now','+30 days'));
     INSERT INTO users(id,email,name,password_hash,password_salt) VALUES
       ('user','user@example.test','Usuário','hash','salt');
     INSERT INTO organization_members(organization_id,user_id,role)

@@ -8,13 +8,14 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 
 import type { Env, Session } from "../worker/index"
 
-import worker from "../worker/index"
+import worker, { sha256 } from "../worker/index"
 
 import {
   claimPublicCheckout,
   confirmPublicCheckout,
   createPublicCheckout,
   publicCheckoutStatus,
+  subscriptionFor,
 } from "../worker/billing"
 
 import { supportRoutes } from "../worker/support"
@@ -50,6 +51,10 @@ function setup() {
 
         async first() {
           return db.prepare(sql).get(...args as never[]) ?? null
+        },
+
+        async all() {
+          return { results: db.prepare(sql).all(...args as never[]) }
         },
 
         async run() {
@@ -253,6 +258,24 @@ describe("checkout público", () => {
 })
 
 describe("cadastro após pagamento", () => {
+  it("cria teste gratuito com acesso completo por sete dias", async () => {
+    const { db, env, request } = setup()
+    delete env.RESEND_API_KEY
+    delete env.EMAIL_FROM
+    const response = await worker.fetch(request("/api/auth/register", "POST", {
+      company: "Empresa teste", name: "Pessoa teste", email: "trial@example.test", password: "senha-com-mais-de-12",
+    }), env, { waitUntil() {} } as ExecutionContext)
+    expect(response.status).toBe(201)
+    const row = db.prepare(`SELECT s.organization_id id, s.status, s.plan,
+      julianday(s.period_ends_at)-julianday('now') days
+      FROM subscriptions s JOIN organization_members m ON m.organization_id=s.organization_id
+      JOIN users u ON u.id=m.user_id WHERE u.email='trial@example.test'`).get() as { id: string; status: string; plan: string; days: number }
+    expect(row).toMatchObject({ status: "trialing", plan: "starter" })
+    expect(row.days).toBeGreaterThan(6.99)
+    expect((await subscriptionFor(env, row.id)).features).toEqual({ catalog: true, channels: true })
+    db.close()
+  })
+
   it("bloqueia cadastros não pagos e cria uma empresa com o plano já ativado após pagamento", async () => {
     const { db, env, request } = setup()
 
@@ -331,6 +354,48 @@ describe("cadastro após pagamento", () => {
       count: 2,
     })
 
+    db.close()
+  })
+})
+
+describe("acesso por plano", () => {
+  it("aplica exceção no teste, planos pagos e expiração sem alterar o prazo", async () => {
+    const { db, env } = setup()
+    const original = db.prepare("SELECT period_ends_at FROM subscriptions WHERE organization_id='org'").get()
+    expect((await subscriptionFor(env, "org")).features).toEqual({ catalog: true, channels: true })
+    db.exec("UPDATE subscriptions SET plan='pro',trial_plan_restricted=1 WHERE organization_id='org'")
+    expect(await subscriptionFor(env, "org")).toMatchObject({ status: "trialing", features: { catalog: true, channels: false }, seatLimit: 3 })
+    expect(db.prepare("SELECT period_ends_at FROM subscriptions WHERE organization_id='org'").get()).toEqual(original)
+    db.exec("UPDATE subscriptions SET status='active',plan='essencial' WHERE organization_id='org'")
+    expect((await subscriptionFor(env, "org")).features).toEqual({ catalog: false, channels: false })
+    db.exec("UPDATE subscriptions SET plan='scale' WHERE organization_id='org'")
+    expect(await subscriptionFor(env, "org")).toMatchObject({ features: { catalog: true, channels: true }, seatLimit: 5 })
+    db.exec("UPDATE subscriptions SET period_ends_at=datetime('now','-1 day') WHERE organization_id='org'")
+    expect(await subscriptionFor(env, "org")).toMatchObject({ status: "expired", features: { catalog: false, channels: false } })
+    db.close()
+  })
+
+  it("bloqueia rotas não contratadas e exige ajuste de equipe acima do limite", async () => {
+    const { db, env } = setup()
+    const token = "test-session"
+    db.prepare("INSERT INTO sessions(id,user_id,organization_id,token_hash,expires_at) VALUES('session','user','org',?,datetime('now','+1 day'))").run(await sha256(token))
+    const call = (path: string) => worker.fetch(new Request(`https://avflowcrm.com.br${path}`, {
+      headers: { cookie: `__Host-av_flow_crm_session=${token}` },
+    }), env, { waitUntil() {} } as ExecutionContext)
+    db.exec("UPDATE subscriptions SET status='active',plan='essencial' WHERE organization_id='org'")
+    expect((await call("/api/catalog/products")).status).toBe(403)
+    expect((await call("/api/messages/any/media")).status).toBe(403)
+    db.exec("UPDATE subscriptions SET plan='pro' WHERE organization_id='org'")
+    expect((await call("/api/catalog/products")).status).toBe(200)
+    expect((await call("/api/ai/settings")).status).toBe(403)
+    db.exec(`INSERT INTO users(id,email,name,password_hash,password_salt) VALUES
+      ('u2','u2@example.test','Dois','h','s'),('u3','u3@example.test','Três','h','s'),('u4','u4@example.test','Quatro','h','s');
+      INSERT INTO organization_members(organization_id,user_id,role) VALUES
+      ('org','u2','agent'),('org','u3','agent'),('org','u4','agent');`)
+    expect((await call("/api/dashboard")).status).toBe(403)
+    expect((await call("/api/team")).status).toBe(200)
+    db.exec("UPDATE organization_members SET status='disabled' WHERE user_id='u4'")
+    expect((await call("/api/dashboard")).status).toBe(200)
     db.close()
   })
 })

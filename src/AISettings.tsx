@@ -3,12 +3,14 @@ import { Bot, FileText, Trash2, Upload } from "lucide-react";
 import { api, errorMessage } from "./api";
 
 type Doc = { id: string; name: string; size: number; sourceType: string; sourceUrl: string | null; question: string | null; answer: string | null; createdAt: string };
-type Settings = { enabled: boolean; assistantName: string; instructions: string; mediaProcessingEnabled: boolean; recommendedProductPhotoEnabled: boolean; followupEnabled: boolean; followupSequenceEnabled: boolean; followupIncludeExisting: boolean; financingPrivateHandoffEnabled: boolean; responseStyle: string; businessDescription: string; language: string; learningEnabled: boolean; learningReferenceUserId: string | null };
+type Settings = { enabled: boolean; leadClassificationEnabled: boolean; assistantName: string; instructions: string; mediaProcessingEnabled: boolean; recommendedProductPhotoEnabled: boolean; followupEnabled: boolean; followupSequenceEnabled: boolean; followupIncludeExisting: boolean; financingPrivateHandoffEnabled: boolean; responseStyle: string; businessDescription: string; language: string; learningEnabled: boolean; learningReferenceUserId: string | null };
+type AiMode = "off" | "reply" | "classify";
 type LearningReference = { id: string; name: string; status: string };
 type Learning = { profile: string; learnedSamples: number; lastLearnedAt: string | null };
 
 export default function AISettings({ canEdit }: { canEdit: boolean }) {
   const [settings, setSettings] = useState<Settings | null>(null);
+  const [aiMode, setAiMode] = useState<AiMode>("off");
   const [ready, setReady] = useState(true);
   const [docs, setDocs] = useState<Doc[]>([]);
   const [learning, setLearning] = useState<Learning>({ profile: "", learnedSamples: 0, lastLearnedAt: null });
@@ -31,6 +33,7 @@ export default function AISettings({ canEdit }: { canEdit: boolean }) {
         api<{ results: Doc[] }>("/api/ai/knowledge"),
       ]);
       setSettings(s.settings);
+      setAiMode(s.settings.leadClassificationEnabled ? "classify" : s.settings.enabled ? "reply" : "off");
       setReady(s.serverReady);
       setLearning(s.learning);
       setLearningReferences(s.learningReferenceOptions);
@@ -50,7 +53,8 @@ export default function AISettings({ canEdit }: { canEdit: boolean }) {
       await api("/api/ai/settings", {
         method: "PUT",
         body: {
-          enabled: form.get("enabled") === "on",
+          enabled: aiMode === "reply",
+          leadClassificationEnabled: aiMode === "classify",
           assistantName: form.get("assistantName"),
           instructions: form.get("instructions"),
           mediaProcessingEnabled: form.get("mediaProcessingEnabled") === "on",
@@ -129,12 +133,18 @@ export default function AISettings({ canEdit }: { canEdit: boolean }) {
   return (
     <section className="panel spaced">
       <div className="panel-title">
-        <div><h2><Bot size={18} /> Assistente de IA</h2><p>Responde clientes no WhatsApp e qualifica os leads automaticamente</p></div>
-        <span className={settings.enabled && ready ? "tag" : "tag warning"}>{!ready ? "Chave pendente" : settings.enabled ? "Ativo" : "Desligado"}</span>
+        <div><h2><Bot size={18} /> Assistente de IA</h2><p>Escolha entre respostas automáticas, classificação silenciosa ou IA desativada.</p></div>
+        <span className={aiMode !== "off" && ready ? "tag" : "tag warning"}>{!ready && aiMode !== "off" ? "Chave pendente" : aiMode === "reply" ? "Respostas automáticas" : aiMode === "classify" ? "Classificação silenciosa" : "Desligado"}</span>
       </div>
-      {!ready && <p className="muted">Configure o segredo OPENAI_API_KEY no Worker para ativar a IA.</p>}
+      {!ready && <p className="muted">Configure o segredo OPENAI_API_KEY no Worker para ativar respostas ou classificação de leads.</p>}
       <form className="form" onSubmit={save}>
-        <label><span><input type="checkbox" name="enabled" defaultChecked={settings.enabled} disabled={!canEdit} /> Responder automaticamente</span></label>
+        <fieldset className="form">
+          <legend>Modo de uso da IA</legend>
+          <label><span><input type="radio" name="aiMode" value="reply" checked={aiMode === "reply"} onChange={() => setAiMode("reply")} disabled={!canEdit || !ready} /> Responder automaticamente aos clientes</span></label>
+          <label><span><input type="radio" name="aiMode" value="classify" checked={aiMode === "classify"} onChange={() => setAiMode("classify")} disabled={!canEdit || !ready} /> Classificar leads sem responder na conversa</span></label>
+          <label><span><input type="radio" name="aiMode" value="off" checked={aiMode === "off"} onChange={() => setAiMode("off")} disabled={!canEdit} /> IA desativada</span></label>
+          {aiMode === "classify" && <small className="muted">A IA avalia novos contatos em segundo plano. Não envia mensagens nem altera a execução de fluxos ou menus. A análise pode gerar custos de API.</small>}
+        </fieldset>
         <label>Nome do assistente<input name="assistantName" defaultValue={settings.assistantName} maxLength={60} disabled={!canEdit} /></label>
         <label>Estilo de resposta
           <select name="responseStyle" defaultValue={settings.responseStyle} disabled={!canEdit}>

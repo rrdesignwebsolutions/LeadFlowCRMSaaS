@@ -1364,8 +1364,17 @@ export default function Workflows({ canEdit, organizationId }: { canEdit: boolea
                         {node.type === "trigger" && (
                           <>
                           <label><span><input type="checkbox" checked={node.config.automationOnly === true} disabled={!canEdit} onChange={(event) => updateConfig(node, "automationOnly", event.target.checked)} /> Atendimento por menus, sem IA</span>
-                            <small className="muted">Funciona sem chave de IA e tem prioridade sobre o assistente. Após o catálogo, conecte um menu final: o envio aguarda o catálogo completo. Ative apenas um fluxo deste tipo por empresa.</small>
+                            <small className="muted">Funciona sem chave de IA e tem prioridade sobre o assistente. Cada contato inicia pelo menu de boas-vindas, mesmo que já tenha conversado antes. Após o catálogo, conecte um menu final. Ative apenas um fluxo deste tipo por empresa.</small>
                           </label>
+                          {node.config.automationOnly === true && <>
+                            <label>Encerrar por inatividade (minutos)
+                              <input className="mt-1 w-full" type="number" min={1} max={10080} step={1} value={String(node.config.automationTimeoutMinutes ?? 30)} disabled={!canEdit} onChange={(event) => updateConfig(node, "automationTimeoutMinutes", Number(event.target.value))} />
+                              <small className="muted">Se o cliente não responder nesse prazo, o fluxo envia a mensagem abaixo e encerra a conversa. Ao receber uma nova mensagem, começa de novo.</small>
+                            </label>
+                            <label>Mensagem de encerramento por inatividade
+                              <textarea className="mt-1 w-full" rows={3} maxLength={4096} value={String(node.config.automationTimeoutMessage ?? "")} disabled={!canEdit} onChange={(event) => updateConfig(node, "automationTimeoutMessage", event.target.value)} />
+                            </label>
+                          </>}
                           <label><span><input type="checkbox" checked={node.config.workflowManagesWelcome === true} disabled={!canEdit} onChange={(event) => updateConfig(node, "workflowManagesWelcome", event.target.checked)} /> O fluxo substitui a saudação e o catálogo iniciais automáticos</span>
                             <small className="muted">Ative apenas quando o fluxo tiver seu próprio menu de boas-vindas.</small>
                           </label>

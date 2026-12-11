@@ -17,6 +17,7 @@ function setup() {
     db.exec(readFileSync(join("migrations", file), "utf8"))
   db.exec(`
     INSERT INTO organizations(id,name,slug) VALUES('org','Loja','loja');
+    INSERT INTO subscriptions(id,organization_id,status,plan,period_ends_at) VALUES('sub','org','active','scale',datetime('now','+30 days'));
     INSERT INTO users(id,email,name,password_hash,password_salt) VALUES
       ('admin','admin@example.test','Admin','hash','salt'),
       ('anderson','anderson@example.test','Anderson Silva','hash','salt'),

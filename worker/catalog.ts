@@ -2888,6 +2888,12 @@ async function processCatalogDeliveryJob(env: Env, jobId: string) {
             .bind(result.status, `+${delay} seconds`, `Menu de continuidade: ${result.error}`.slice(0, 1000), job.id, job.organizationId).run()
           return
         }
+        await env.DB.prepare(
+          `UPDATE menu_automation_sessions
+           SET status='active',expires_at=datetime('now','+'||timeout_minutes||' minutes'),updated_at=CURRENT_TIMESTAMP
+           WHERE organization_id=? AND conversation_id=? AND workflow_id=?
+             AND inbound_external_id=? AND status='waiting_catalog'`,
+        ).bind(job.organizationId, job.conversationId, menu.workflowId, job.inboundExternalId).run()
       }
     }
 

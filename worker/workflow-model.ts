@@ -176,6 +176,22 @@ export function validateWorkflowDefinition(
   if (triggers[0]!.config.automationOnly === true &&
       (triggers[0]!.kind !== "message_received" || nodes.some(node => node.kind === "reply_with_ai")))
     return { error: "O atendimento sem IA exige o gatilho de mensagem e não permite ações de IA." }
+  const timeoutMinutes = triggers[0]!.config.automationTimeoutMinutes
+  if (timeoutMinutes !== undefined &&
+      (typeof timeoutMinutes !== "number" || !Number.isInteger(timeoutMinutes) ||
+        timeoutMinutes < 1 || timeoutMinutes > 10080))
+    return { error: "O prazo de inatividade deve ser um número inteiro entre 1 minuto e 7 dias, somente no atendimento sem IA." }
+  const timeoutMessage = triggers[0]!.config.automationTimeoutMessage
+  if (timeoutMessage !== undefined &&
+      (typeof timeoutMessage !== "string" || !timeoutMessage.trim() ||
+        timeoutMessage.length > 4096))
+    return { error: "A mensagem de encerramento deve ter até 4096 caracteres e pertencer a um atendimento sem IA." }
+  for (const node of nodes) {
+    if (node.config.endAutomationSession !== undefined &&
+        (node.type !== "action" || node.kind !== "send_message" ||
+          node.config.endAutomationSession !== true))
+      return { error: "Somente uma ação de envio de mensagem pode encerrar a sessão automatizada." }
+  }
   const edges: WorkflowEdge[] = []
   const edgeIds = new Set<string>()
   for (const rawEdge of raw.edges) {
@@ -209,6 +225,10 @@ export function validateWorkflowDefinition(
   const outgoing = new Map<string, WorkflowEdge[]>()
   for (const edge of edges)
     outgoing.set(edge.source, [...(outgoing.get(edge.source) ?? []), edge])
+  if (nodes.some((node) =>
+    node.config.endAutomationSession === true && (outgoing.get(node.id)?.length ?? 0) > 0,
+  ))
+    return { error: "A mensagem que encerra o atendimento precisa ser a última etapa do fluxo." }
   for (const node of nodes) {
     if (node.type !== "condition") continue
     const handles = new Set(
