@@ -1,13 +1,11 @@
 name = "leadflow-asaas-homologacao"
-main = "worker/index.ts"
+main = "worker/asaas-sandbox.ts"
 compatibility_date = "2025-03-01"
 workers_dev = true
 preview_urls = false
 
-[assets]
-directory = "./dist"
-binding = "ASSETS"
-not_found_handling = "single-page-application"
+[triggers]
+crons = ["*/5 * * * *"]
 
 [[d1_databases]]
 binding = "DB"

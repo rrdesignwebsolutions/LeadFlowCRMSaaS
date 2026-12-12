@@ -68,16 +68,40 @@ function setup() {
 }
 
 describe("ações da caixa de entrada", () => {
-  it("não executa IA nem fluxo de mensagens quando o plano não inclui atendimento", async () => {
-    const { db, env } = setup()
+  it("permite resposta humana no Pro, mas bloqueia IA e fluxos mesmo com jobs pendentes", async () => {
+    const { db, env, call } = setup()
     db.exec("UPDATE subscriptions SET plan='pro' WHERE organization_id='org'")
     db.exec("INSERT INTO whatsapp_processing_jobs(id,organization_id,conversation_id,inbound_external_id) VALUES('blocked','org','conv','wamid')")
-    const fetchMock = vi.fn()
+    env.ENCRYPTION_KEY = btoa("01234567890123456789012345678901")
+    env.GRAPH_API_BASE = "https://graph.example.test"
+    db.prepare("UPDATE integrations SET access_token_enc=? WHERE id='integration'").run(await encryptToken(env, "test-token"))
+    const fetchMock = vi.fn(async () => Response.json({ messages: [{ id: "wamid.manual" }] }))
     vi.stubGlobal("fetch", fetchMock)
     await processWhatsAppJob(env, "blocked")
     expect(fetchMock).not.toHaveBeenCalled()
     expect(db.prepare("SELECT status FROM whatsapp_processing_jobs WHERE id='blocked'").get()).toMatchObject({ status: "completed" })
     expect((await sendText(env, { userId: "", organizationId: "org", role: "ai" }, "conv", "Teste")).status).toBe(403)
+    expect((await call("/api/conversations/conv/assignment", "POST", "admin", "org", { assignedTo: null }))?.status).toBe(403)
+    expect((await sendText(env, { userId: "user", organizationId: "org", role: "admin" }, "conv", "Resposta humana")).status).toBe(201)
+    expect(fetchMock).toHaveBeenCalledOnce()
+    db.close()
+  })
+
+  it("não envia pelo WhatsApp enquanto a equipe excede o limite do Pro", async () => {
+    const { db, env } = setup()
+    db.exec(`
+      UPDATE subscriptions SET plan='pro' WHERE organization_id='org';
+      INSERT INTO users(id,email,name,password_hash,password_salt) VALUES
+        ('u2','u2@example.test','Dois','h','s'),('u3','u3@example.test','Três','h','s'),
+        ('u4','u4@example.test','Quatro','h','s');
+      INSERT INTO organization_members(organization_id,user_id,role) VALUES
+        ('org','user','admin'),('org','u2','agent'),('org','u3','agent'),('org','u4','agent');
+    `)
+    const fetchMock = vi.fn()
+    vi.stubGlobal("fetch", fetchMock)
+    const response = await sendText(env, { userId: "user", organizationId: "org", role: "admin" }, "conv", "Mensagem")
+    expect(response.status).toBe(403)
+    expect(fetchMock).not.toHaveBeenCalled()
     db.close()
   })
 

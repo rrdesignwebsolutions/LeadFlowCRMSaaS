@@ -7,6 +7,8 @@ export type AsaasConfig = {
 
 type AsaasEnvironment = "sandbox" | "production"
 
+export const ASAAS_CHECKOUT_MINUTES = 60
+
 function configuration(env: AsaasConfig): { apiUrl: string; checkoutHost: string; apiKey: string } {
   const environment: AsaasEnvironment | undefined =
     env.ASAAS_ENVIRONMENT === "sandbox" || env.ASAAS_ENVIRONMENT === "production"
@@ -77,7 +79,7 @@ export async function createAsaasCheckout(
   const raw = await asaasRequest(env, "/checkouts", "POST", {
     billingTypes: ["CREDIT_CARD"],
     chargeTypes: ["RECURRENT"],
-    minutesToExpire: 60,
+    minutesToExpire: ASAAS_CHECKOUT_MINUTES,
     externalReference: input.reference,
     callback: {
       successUrl: callback.href,

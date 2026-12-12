@@ -202,11 +202,13 @@ export default function Inbox({
   onRead,
   onExit,
   isAdmin,
+  canUseAi,
   branding,
   initialConversation = null,
 }: {
   connected: boolean
   isAdmin: boolean
+  canUseAi: boolean
   branding: Branding | null
   initialConversation?: Conversation | null
 
@@ -502,7 +504,7 @@ export default function Inbox({
         result.warning ??
           result.notice ??
           (assignedTo
-            ? "Conversa atribuída. A IA está pausada."
+            ? canUseAi ? "Conversa atribuída. A IA está pausada." : "Conversa atribuída."
             : "Conversa devolvida à IA."),
       )
     } catch (e) {
@@ -1057,7 +1059,7 @@ export default function Inbox({
                       void assign(active.id, event.target.value || null)
                     }
                 >
-                  <option value="">Assistente de IA</option>
+                  <option value="" disabled={!canUseAi}>{canUseAi ? "Assistente de IA" : "Sem responsável"}</option>
                     {active.assignedTo &&
                       !members.some(
                         (member) => member.id === active.assignedTo,
@@ -1072,7 +1074,7 @@ export default function Inbox({
                       </option>
                     ))}
                 </select>
-                {active.aiState === "HUMANO" && (
+                {canUseAi && active.aiState === "HUMANO" && (
                   <>
                     <small className="inbox-ai-paused">
                       IA pausada após intervenção humana
@@ -1632,11 +1634,11 @@ export default function Inbox({
             <h2>Organizar atendimento</h2>
             <p className="muted">
               {leadEditor.name ?? leadEditor.phone}
-              {leadEditor.aiScore !== null
+              {canUseAi && leadEditor.aiScore !== null
                 ? ` · Nota estimada pela IA: ${leadEditor.aiScore}/100`
                 : ""}
             </p>
-            {leadEditor.aiSummary && (
+            {canUseAi && leadEditor.aiSummary && (
               <p className="callout-text">{leadEditor.aiSummary}</p>
             )}
             <form className="form" onSubmit={(event) => void saveLead(event)}>
@@ -1700,7 +1702,7 @@ export default function Inbox({
                 />
               </label>
               <p className="callout-text">
-                A qualificação manual será preservada pela IA. Leads quentes ficam
+                {canUseAi && "A qualificação manual será preservada pela IA. "}Leads quentes ficam
                 priorizados no topo das conversas, e o follow-up fica registrado no
                 cadastro do lead.
               </p>

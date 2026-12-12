@@ -56,7 +56,7 @@ Com `0039_private_financing_handoff.sql`, a transferência de financiamento é o
 
 ## Assinaturas recorrentes — InfinitePay
 
-1. No app InfinitePay, habilite as assinaturas/Planos e Recorrências e crie um plano mensal para cada faixa exibida em **Planos** (Essencial R$ 119, Pro R$ 219 e Scale R$ 249).
+1. No app InfinitePay, habilite as assinaturas/Planos e Recorrências e crie um plano mensal para cada faixa exibida em **Planos** (Essencial R$ 119, Pro R$ 219 e Scale R$ 359).
 2. Configure os links públicos de inscrição nas vars `INFINITEPAY_ESSENCIAL_URL`, `INFINITEPAY_PRO_URL` e `INFINITEPAY_SCALE_URL` de `wrangler.toml`. Eles não são credenciais; segredos nunca devem ser colocados nessas vars.
 3. Só links HTTPS de `infinitepay.io` são aceitos. A aba **Planos** habilita os botões à medida que cada link é configurado. O checkout e o recebimento acontecem na InfinitePay.
 4. Antes de divulgar, confirme no painel que valores, periodicidade, meios de pagamento, parcelamento e renovação correspondem aos cards do CRM. Não envie links de inscrição de planos com preço diferente do exibido.
@@ -65,11 +65,19 @@ Os links recorrentes do painel não comunicam confirmação, cancelamento ou ren
 
 ### Homologação Asaas
 
-O arquivo `wrangler.asaas-sandbox.toml` aponta para um Worker e banco D1 separados da produção. Configure `ASAAS_API_KEY` como secret apenas nesse Worker, usando uma chave do ambiente Sandbox. Não reutilize dados de clientes nem configure credenciais Sandbox no Worker de produção. O cliente Asaas e a criação/cancelamento de um checkout de teste foram validados, mas ainda faltam integração com o app, webhooks, conciliação, alterações de plano e homologação de pagamentos. Esse ambiente ainda não está pronto para contratação.
+O arquivo `wrangler.asaas-sandbox.toml` aponta para um Worker e banco D1 separados da produção. O Worker de homologação expõe apenas verificação de saúde e webhook; o restante do app permanece inacessível. Configure `ASAAS_API_KEY` como secret apenas nesse Worker, usando uma chave do ambiente Sandbox. `ASAAS_WEBHOOK_TOKEN` é outro secret, independente da chave de API. Não reutilize dados de clientes nem configure credenciais Sandbox no Worker de produção.
+
+A migração `0046_asaas_events.sql` cria uma fila de eventos de teste. O endpoint `/api/billing/webhook/asaas` autentica e registra identificadores sem armazenar dados de cliente ou cartão, mas está habilitado somente no Sandbox. **Não cadastre o webhook no Asaas ainda:** somente eventos de criação de checkout e assinatura têm conciliação parcial; eventos de pagamento continuam pendentes e não ativam assinaturas. Faltam o processamento financeiro, a integração com o app, as alterações de plano e a homologação de pagamentos. O checkout de produção continua na InfinitePay; o Asaas não está pronto para contratação.
+
+A migração `0047_asaas_checkout_attempts.sql` reserva tentativas por empresa para evitar checkouts concorrentes. A migração `0048_asaas_event_retries.sql` permite que o Worker de homologação reprocesse eventos de criação pendentes a cada cinco minutos. A conciliação parcial não confirma pagamentos ou altera acesso. Resultados incertos continuam bloqueados até conciliação segura. A implementação experimental define o vencimento da primeira cobrança para o dia brasileiro seguinte ao término do teste, para não antecipá-la. Conforme decisão do responsável, o acesso termina no horário original do teste e só volta após a confirmação do pagamento; pode haver um intervalo sem acesso. O comportamento de cobrança precisa ser homologado antes de oferecer a contratação.
+
+O checkout autenticado possui a flag `ASAAS_ACCOUNT_CHECKOUT_ENABLED=true`, permitida somente com `ASAAS_ENVIRONMENT=sandbox` e chave Sandbox. Ela permanece desativada e o Worker isolado não expõe a rota de contratação. Não habilite a flag em produção nem apresente o checkout como disponível enquanto pagamentos, renovação e mudança de plano não forem implementados e homologados.
+
+O agendamento foi testado localmente, mas duas verificações no Sandbox remoto não observaram sua execução logo após o deploy. A Cloudflare informa que a propagação de novos agendamentos pode levar até 15 minutos; confirme a execução remota antes de depender dela.
 
 ## Planos e teste
 
-Execute as migrações antes de publicar o Worker. A migração `0045_plan_entitlements.sql` adiciona a opção de limitar um teste ao plano escolhido. Testes normais de 7 dias têm todos os recursos e até 5 usuários. No Essencial, ficam disponíveis CRM e relatórios; no Pro, acrescenta-se catálogo; no Scale, também canais, IA e fluxos. Essencial e Pro permitem 3 usuários ativos, Scale permite 5. Acima do limite, o administrador precisa desativar membros antes de retomar o uso.
+Execute as migrações antes de publicar o Worker. A migração `0045_plan_entitlements.sql` adiciona a opção de limitar um teste ao plano escolhido. Testes normais de 7 dias têm todos os recursos e até 5 usuários. No Essencial, ficam disponíveis CRM e relatórios; no Pro, acrescentam-se catálogo e atendimento humano via WhatsApp; no Scale, também chat do site, e-mail, IA e fluxos. Essencial e Pro permitem 3 usuários ativos, Scale permite 5. Acima do limite, o administrador precisa desativar membros antes de retomar o uso.
 
 Para restringir um teste específico, confirme primeiro a identidade e o ID único da empresa; em seguida atualize exclusivamente sua assinatura com `plan='pro'` e `trial_plan_restricted=1`, somente se ainda estiver em teste. Não altere `period_ends_at`: o prazo restante deve ser preservado. A migração não identifica nem modifica clientes automaticamente.
 

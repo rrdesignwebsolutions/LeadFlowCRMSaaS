@@ -123,6 +123,16 @@ afterEach(() => {
 })
 
 describe("checkout público", () => {
+  it("cobra o valor atualizado do Scale no checkout mensal", async () => {
+    const { db, env } = setup()
+    const fetchMock = vi.fn(async (_url: string, _options: RequestInit) => Response.json({ url: "https://checkout.infinitepay.io/link/test" }))
+    vi.stubGlobal("fetch", fetchMock)
+    await createPublicCheckout(env, "scale")
+    expect(db.prepare("SELECT amount_cents FROM public_checkout_orders").get()).toEqual({ amount_cents: 35900 })
+    expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body)).items[0].price).toBe(35900)
+    db.close()
+  })
+
   it("cria um pedido pendente e usa o link de checkout retornado pela InfinitePay", async () => {
     const { db, env } = setup()
 
@@ -272,7 +282,7 @@ describe("cadastro após pagamento", () => {
       JOIN users u ON u.id=m.user_id WHERE u.email='trial@example.test'`).get() as { id: string; status: string; plan: string; days: number }
     expect(row).toMatchObject({ status: "trialing", plan: "starter" })
     expect(row.days).toBeGreaterThan(6.99)
-    expect((await subscriptionFor(env, row.id)).features).toEqual({ catalog: true, channels: true })
+    expect((await subscriptionFor(env, row.id)).features).toEqual({ catalog: true, channels: true, whatsapp: true })
     db.close()
   })
 
@@ -358,20 +368,79 @@ describe("cadastro após pagamento", () => {
   })
 })
 
+describe("checkout Asaas por conta em homologação", () => {
+  it("only lets an administrator create and reuse the selected Sandbox checkout", async () => {
+    const { db, env } = setup()
+    const token = "test-session"
+    db.prepare("INSERT INTO sessions(id,user_id,organization_id,token_hash,expires_at) VALUES('session','user','org',?,datetime('now','+1 day'))").run(await sha256(token))
+    const sandboxEnv = { ...env, ASAAS_ENVIRONMENT: "sandbox", ASAAS_API_KEY: "test-key", ASAAS_ACCOUNT_CHECKOUT_ENABLED: "true" }
+    const call = (path: string, method: string, body?: unknown, authenticated = true) => worker.fetch(
+      new Request(`https://avflowcrm.com.br${path}`, {
+        method,
+        headers: {
+          ...(authenticated ? { cookie: `__Host-av_flow_crm_session=${token}` } : {}),
+          ...(body === undefined ? {} : { "content-type": "application/json" }),
+        },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      }), sandboxEnv, { waitUntil() {} } as ExecutionContext,
+    )
+    const fetchMock = vi.fn().mockImplementation(() => Promise.resolve(Response.json({
+      id: "checkout-1", link: "https://sandbox.asaas.com/checkoutSession/show/checkout-1",
+    })))
+    vi.stubGlobal("fetch", fetchMock)
+    expect(await (await call("/api/billing/plans", "GET")).json()).toMatchObject({
+      provider: "asaas-sandbox", available: ["essencial", "pro", "scale"], dynamic: true,
+    })
+    expect((await call("/api/billing/checkout", "POST", { planId: "pro", cycle: "monthly" }, false)).status).toBe(401)
+    db.exec("UPDATE organization_members SET role='agent' WHERE user_id='user'")
+    expect((await call("/api/billing/checkout", "POST", { planId: "pro", cycle: "monthly" })).status).toBe(403)
+    db.exec("UPDATE organization_members SET role='admin' WHERE user_id='user'")
+    expect((await call("/api/billing/checkout", "POST", { planId: "pro", cycle: "other" })).status).toBe(400)
+    const original = db.prepare("SELECT period_ends_at,status FROM subscriptions").get()
+    const response = await call("/api/billing/checkout", "POST", { planId: "pro", cycle: "annual" })
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({ checkoutUrl: "https://sandbox.asaas.com/checkoutSession/show/checkout-1" })
+    expect((await call("/api/billing/checkout", "POST", { planId: "pro", cycle: "annual" })).status).toBe(200)
+    expect((await call("/api/billing/checkout", "POST", { planId: "scale", cycle: "monthly" })).status).toBe(409)
+    expect(fetchMock).toHaveBeenCalledOnce()
+    expect(fetchMock.mock.calls[0]?.[0]).toBe("https://api-sandbox.asaas.com/v3/checkouts")
+    expect(db.prepare("SELECT period_ends_at,status FROM subscriptions").get()).toEqual(original)
+    db.close()
+  })
+
+  it("fails closed when the Sandbox flag is enabled with invalid configuration", async () => {
+    const { db, env } = setup()
+    const token = "test-session"
+    db.prepare("INSERT INTO sessions(id,user_id,organization_id,token_hash,expires_at) VALUES('session','user','org',?,datetime('now','+1 day'))").run(await sha256(token))
+    const fetchMock = vi.fn()
+    vi.stubGlobal("fetch", fetchMock)
+    const badEnv = { ...env, ASAAS_ENVIRONMENT: "production", ASAAS_API_KEY: "test-key", ASAAS_ACCOUNT_CHECKOUT_ENABLED: "true" }
+    const call = (path: string, method: string) => worker.fetch(new Request(`https://avflowcrm.com.br${path}`, {
+      method,
+      headers: { cookie: `__Host-av_flow_crm_session=${token}`, "content-type": "application/json" },
+      ...(method === "POST" ? { body: JSON.stringify({ planId: "pro", cycle: "monthly" }) } : {}),
+    }), badEnv, { waitUntil() {} } as ExecutionContext)
+    expect(await (await call("/api/billing/plans", "GET")).json()).toMatchObject({ available: [], dynamic: false })
+    expect((await call("/api/billing/checkout", "POST")).status).toBe(503)
+    expect(fetchMock).not.toHaveBeenCalled()
+    db.close()
+  })
+})
+
 describe("acesso por plano", () => {
   it("aplica exceção no teste, planos pagos e expiração sem alterar o prazo", async () => {
     const { db, env } = setup()
     const original = db.prepare("SELECT period_ends_at FROM subscriptions WHERE organization_id='org'").get()
-    expect((await subscriptionFor(env, "org")).features).toEqual({ catalog: true, channels: true })
+    expect((await subscriptionFor(env, "org")).features).toEqual({ catalog: true, channels: true, whatsapp: true })
     db.exec("UPDATE subscriptions SET plan='pro',trial_plan_restricted=1 WHERE organization_id='org'")
-    expect(await subscriptionFor(env, "org")).toMatchObject({ status: "trialing", features: { catalog: true, channels: false }, seatLimit: 3 })
+    expect(await subscriptionFor(env, "org")).toMatchObject({ status: "trialing", features: { catalog: true, channels: false, whatsapp: true }, seatLimit: 3 })
     expect(db.prepare("SELECT period_ends_at FROM subscriptions WHERE organization_id='org'").get()).toEqual(original)
     db.exec("UPDATE subscriptions SET status='active',plan='essencial' WHERE organization_id='org'")
-    expect((await subscriptionFor(env, "org")).features).toEqual({ catalog: false, channels: false })
+    expect((await subscriptionFor(env, "org")).features).toEqual({ catalog: false, channels: false, whatsapp: false })
     db.exec("UPDATE subscriptions SET plan='scale' WHERE organization_id='org'")
-    expect(await subscriptionFor(env, "org")).toMatchObject({ features: { catalog: true, channels: true }, seatLimit: 5 })
+    expect(await subscriptionFor(env, "org")).toMatchObject({ features: { catalog: true, channels: true, whatsapp: true }, seatLimit: 5 })
     db.exec("UPDATE subscriptions SET period_ends_at=datetime('now','-1 day') WHERE organization_id='org'")
-    expect(await subscriptionFor(env, "org")).toMatchObject({ status: "expired", features: { catalog: false, channels: false } })
+    expect(await subscriptionFor(env, "org")).toMatchObject({ status: "expired", features: { catalog: false, channels: false, whatsapp: false } })
     db.close()
   })
 
@@ -387,7 +456,12 @@ describe("acesso por plano", () => {
     expect((await call("/api/messages/any/media")).status).toBe(403)
     db.exec("UPDATE subscriptions SET plan='pro' WHERE organization_id='org'")
     expect((await call("/api/catalog/products")).status).toBe(200)
+    expect((await call("/api/conversations")).status).toBe(200)
+    expect((await call("/api/integrations/whatsapp")).status).toBe(200)
     expect((await call("/api/ai/settings")).status).toBe(403)
+    expect((await call("/api/workflows")).status).toBe(403)
+    expect((await call("/api/gmail")).status).toBe(403)
+    expect((await call("/api/widget")).status).toBe(403)
     db.exec(`INSERT INTO users(id,email,name,password_hash,password_salt) VALUES
       ('u2','u2@example.test','Dois','h','s'),('u3','u3@example.test','Três','h','s'),('u4','u4@example.test','Quatro','h','s');
       INSERT INTO organization_members(organization_id,user_id,role) VALUES

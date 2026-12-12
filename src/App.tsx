@@ -113,6 +113,7 @@ function isMeResponse(value: unknown): value is Me {
     !!features && typeof features === "object" &&
     typeof (features as Record<string, unknown>).catalog === "boolean" &&
     typeof (features as Record<string, unknown>).channels === "boolean" &&
+    typeof (features as Record<string, unknown>).whatsapp === "boolean" &&
     typeof sub.overSeatLimit === "boolean"
   )
 }
@@ -440,10 +441,11 @@ function Shell({
   refreshLeads: () => Promise<void>
   onLogout: () => void
 }) {
-  const { catalog, channels } = me.subscription.features
+  const { catalog, channels, whatsapp } = me.subscription.features
   const canOpen = (next: View) =>
     (!["catalog", "campaigns"].includes(next) || catalog) &&
-    (!["inbox", "webchat", "email", "quick-replies", "agent", "workflows", "onboarding"].includes(next) || channels)
+    (!["inbox", "quick-replies"].includes(next) || whatsapp) &&
+    (!["webchat", "email", "agent", "workflows", "onboarding"].includes(next) || channels)
   const [view, setView] = useState<View>(() => {
     const saved = readWorkspaceView(me.organizationId)
     return canOpen(saved) ? saved : "overview"
@@ -565,7 +567,7 @@ function Shell({
   }, [me.organizationId])
 
   useEffect(() => {
-    if (!channels) return
+    if (!whatsapp) return
     void refreshWa()
 
     const timer = setInterval(() => {
@@ -573,13 +575,14 @@ function Shell({
     }, 20000)
 
     return () => clearInterval(timer)
-  }, [refreshWa, channels])
+  }, [refreshWa, whatsapp])
 
   useEffect(() => {
     if ((!catalog && ["catalog", "campaigns"].includes(view)) ||
-        (!channels && ["inbox", "webchat", "email", "quick-replies", "agent", "workflows", "onboarding"].includes(view)))
+        (!whatsapp && ["inbox", "quick-replies"].includes(view)) ||
+        (!channels && ["webchat", "email", "agent", "workflows", "onboarding"].includes(view)))
       setView("overview")
-  }, [catalog, channels, view])
+  }, [catalog, channels, whatsapp, view])
 
   useEffect(() => {
     if (view !== "leads") return
@@ -758,7 +761,7 @@ function Shell({
               {humanRequests.length} {humanRequests.length === 1 ? "conversa precisa" : "conversas precisam"} da equipe
             </button>
           )}
-          {channels && notificationPermission === "default" && (
+          {whatsapp && notificationPermission === "default" && (
             <button className="text-button human-alert-button" onClick={() => {
               void Notification.requestPermission().then((permission) => {
                 setNotificationPermission(permission)
@@ -873,7 +876,7 @@ function Shell({
                     </p>
                   )}
                 </section>
-                {channels && <section className="panel">
+                {whatsapp && <section className="panel">
                   <div className="panel-title">
                     <div>
                       <h2>Integrações</h2>
@@ -921,7 +924,7 @@ function Shell({
               loadError={loadError || leadsRefreshError}
               onChanged={reload}
               canImport={me.role === "admin" || me.role === "manager"}
-              onOpenConversation={channels ? (conversation) => {
+              onOpenConversation={whatsapp ? (conversation) => {
                 go("inbox")
                 setInboxTarget(conversation)
               } : undefined}
@@ -946,6 +949,7 @@ function Shell({
             <InboxView
               connected={wa.connected}
               isAdmin={me.role === "admin"}
+              canUseAi={channels}
               branding={branding}
               initialConversation={inboxTarget}
               onRead={() => void refreshWa()}
@@ -1022,7 +1026,7 @@ function Shell({
                 onSaved={onBranding}
                 companyName={me.organization}
               />
-              {channels && <WhatsAppSettings
+              {whatsapp && <WhatsAppSettings
                 isAdmin={me.role === "admin"}
                 onChanged={reload}
               />}

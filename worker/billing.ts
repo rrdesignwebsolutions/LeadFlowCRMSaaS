@@ -80,14 +80,39 @@ export async function subscriptionFor(
     }>()
 
   if (!row) return { status: "expired", plan: "starter", endsAt: null, daysLeft: 0, overSeatLimit: false, ...planEntitlements("expired", "starter", false) }
-  const status = row.exempt ? "active" : !row.valid ? "expired" :
+  let status: Subscription["status"] = row.exempt ? "active" : !row.valid ? "expired" :
     row.status === "active" ? "active" : row.status === "trialing" ? "trialing" : "expired"
-  const entitlements = planEntitlements(status, row.plan, row.restrictedTrial === 1, !!row.exempt)
+  let plan = row.plan
+  let endsAt = row.endsAt
+  let days = row.days
+  if (status === "expired" && !row.exempt &&
+      env.ASAAS_ENVIRONMENT === "sandbox" && env.ASAAS_ACCOUNT_CHECKOUT_ENABLED === "true") {
+    const paid = await env.DB.prepare(
+      `SELECT s.plan,p.paid_through endsAt,
+         CAST(julianday(p.paid_through)-julianday('now') AS REAL) days
+       FROM asaas_subscriptions s JOIN asaas_payments p ON p.subscription_id=s.subscription_id
+       WHERE s.organization_id=? AND p.paid=1 AND p.paid_through>CURRENT_TIMESTAMP
+         AND NOT EXISTS (
+           SELECT 1 FROM asaas_events e WHERE e.payment_id=p.payment_id AND e.status='pending'
+             AND e.event IN ('PAYMENT_REFUNDED','PAYMENT_PARTIALLY_REFUNDED','PAYMENT_REFUND_IN_PROGRESS',
+               'PAYMENT_CHARGEBACK_REQUESTED','PAYMENT_CHARGEBACK_DISPUTE',
+               'PAYMENT_AWAITING_CHARGEBACK_REVERSAL','PAYMENT_DELETED','PAYMENT_RECEIVED_IN_CASH_UNDONE')
+         )
+       ORDER BY p.paid_through DESC LIMIT 1`,
+    ).bind(organizationId).first<{ plan: string | null; endsAt: string; days: number }>()
+    if (paid?.plan && Object.prototype.hasOwnProperty.call(PLAN_PRICES, paid.plan)) {
+      status = "active"
+      plan = paid.plan
+      endsAt = paid.endsAt
+      days = paid.days
+    }
+  }
+  const entitlements = planEntitlements(status, plan, row.restrictedTrial === 1, !!row.exempt)
   return {
     status,
-    plan: row.plan,
-    endsAt: row.endsAt,
-    daysLeft: row.exempt ? 9999 : status === "expired" ? 0 : Math.max(1, Math.ceil(row.days)),
+    plan,
+    endsAt,
+    daysLeft: row.exempt ? 9999 : status === "expired" ? 0 : Math.max(1, Math.ceil(days)),
     ...entitlements,
     overSeatLimit: !row.exempt && row.activeMembers > entitlements.seatLimit,
   }
@@ -96,11 +121,15 @@ export async function subscriptionFor(
 export const hasAccess = async (env: Env, organizationId: string) =>
   (await subscriptionFor(env, organizationId)).status !== "expired"
 
-export const canUseChannels = async (env: Env, organizationId: string) =>
-  (await subscriptionFor(env, organizationId)).features.channels
+export const canUseChannels = async (env: Env, organizationId: string) => {
+  const subscription = await subscriptionFor(env, organizationId)
+  return !subscription.overSeatLimit && subscription.features.channels
+}
 
-export const canUseWhatsApp = async (env: Env, organizationId: string) =>
-  (await subscriptionFor(env, organizationId)).features.whatsapp
+export const canUseWhatsApp = async (env: Env, organizationId: string) => {
+  const subscription = await subscriptionFor(env, organizationId)
+  return !subscription.overSeatLimit && subscription.features.whatsapp
+}
 
 async function createInfinitePayLink(
   env: Env,

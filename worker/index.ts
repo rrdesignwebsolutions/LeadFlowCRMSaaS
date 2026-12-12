@@ -6,6 +6,8 @@ import { processConversationFollowups } from "./followup"
 import { processMenuAutomationTimeouts } from "./menu-automation"
 import { quickReplyRoutes } from "./quick-replies"
 import { effectiveLeadStatus } from "./lead-status"
+import { receiveAsaasWebhook } from "./asaas-webhook"
+import { CheckoutUnavailable, createAccountAsaasCheckout } from "./asaas-checkout"
 import { commercialRoutes, validOrigin } from "./commercial"
 import {
   catalogRoutes,
@@ -64,6 +66,14 @@ export interface Env {
   CATALOG?: R2Bucket
 
   APP_ORIGIN: string
+
+  ASAAS_ENVIRONMENT?: string
+
+  ASAAS_API_KEY?: string
+
+  ASAAS_WEBHOOK_TOKEN?: string
+
+  ASAAS_ACCOUNT_CHECKOUT_ENABLED?: string
 
   SESSION_SECRET?: string
 
@@ -715,6 +725,9 @@ async function api(
 
   if (url.pathname === "/api/webhooks/meta") return webhook(request, env, url, ctx)
 
+  if (url.pathname === "/api/billing/webhook/asaas" && request.method === "POST")
+    return receiveAsaasWebhook(request, env)
+
   if (url.pathname === "/api/billing/webhook/infinitepay" && request.method === "POST") {
     const body: Record<string, unknown> = await request.json<Record<string, unknown>>().catch(() => ({}))
 
@@ -950,6 +963,14 @@ async function api(
   }
 
   if (url.pathname === "/api/billing/plans" && request.method === "GET") {
+    if (env.ASAAS_ACCOUNT_CHECKOUT_ENABLED === "true") {
+      const available = env.ASAAS_ENVIRONMENT === "sandbox" && env.ASAAS_API_KEY
+      return json({
+        available: available ? Object.keys(PLAN_PRICES) : [],
+        dynamic: Boolean(available),
+        provider: "asaas-sandbox",
+      })
+    }
     const links = billingPlanUrls(env)
     return json({
       available: dynamicBillingEnabled(env)
@@ -977,6 +998,32 @@ async function api(
   if (url.pathname === "/api/billing/checkout" && request.method === "POST") {
     if (auth.role !== "admin")
       return json({ error: "Apenas administradores podem contratar ou alterar o plano." }, 403)
+
+    if (env.ASAAS_ACCOUNT_CHECKOUT_ENABLED === "true") {
+      if (env.ASAAS_ENVIRONMENT !== "sandbox" || !env.ASAAS_API_KEY)
+        return json({ error: "O pagamento Asaas de testes está indisponível." }, 503)
+      let payload: unknown
+      try {
+        payload = await request.json()
+      } catch {
+        return json({ error: "Dados de contratação inválidos." }, 400)
+      }
+      if (!payload || typeof payload !== "object" || Array.isArray(payload))
+        return json({ error: "Dados de contratação inválidos." }, 400)
+      const body = payload as Record<string, unknown>
+      if (typeof body.planId !== "string" ||
+          !Object.prototype.hasOwnProperty.call(PLAN_PRICES, body.planId) ||
+          (body.cycle !== undefined && body.cycle !== "monthly" && body.cycle !== "annual"))
+        return json({ error: "Plano ou periodicidade inválidos." }, 400)
+      try {
+        return json(await createAccountAsaasCheckout(
+          env, auth.organizationId, body.planId, body.cycle === "annual" ? "annual" : "monthly",
+        ))
+      } catch (error) {
+        if (error instanceof CheckoutUnavailable) return json({ error: error.message }, 409)
+        throw error
+      }
+    }
 
     const body = await request.json<{ planId?: string; cycle?: string }>()
 
@@ -1723,7 +1770,7 @@ export default {
       try {
         const isMutation = !["GET", "HEAD", "OPTIONS"].includes(request.method)
 
-        const isWebhook = url.pathname === "/api/webhooks/meta"
+        const isWebhook = url.pathname === "/api/webhooks/meta" || url.pathname === "/api/billing/webhook/asaas"
         const isPublicWidget = url.pathname.startsWith("/api/widget/public/")
 
         const origin = request.headers.get("origin")

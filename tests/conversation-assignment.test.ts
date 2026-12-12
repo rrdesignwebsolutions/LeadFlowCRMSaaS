@@ -25,6 +25,10 @@ function setup(options: {
         sql, args: [] as unknown[],
         bind(...args: unknown[]) { this.args = args; return this },
         async first() {
+          if (sql.includes("FROM subscriptions s")) return {
+            status: "active", plan: "scale", endsAt: null, valid: 1, days: 30,
+            exempt: 0, restrictedTrial: 0, activeMembers: 1,
+          }
           if (sql.startsWith("SELECT id FROM conversations")) return { id: "conv" }
           if (sql.includes("FROM organization_members")) return options.member ? { user_id: "agent" } : null
           if (sql.startsWith("SELECT assigned_to")) return { assignedTo: options.assignedTo ?? null }

@@ -3,7 +3,7 @@ import { ArrowUpRight, Check, CreditCard, ShieldCheck, Sparkles } from "lucide-r
 import { api, errorMessage, money } from "./api";
 
 export type PlanId = "essencial" | "pro" | "scale";
-type BillingPlans = { available: PlanId[]; dynamic: boolean };
+type BillingPlans = { available: PlanId[]; dynamic: boolean; provider?: "asaas-sandbox" };
 
 export const plans: Array<{
   id: PlanId;
@@ -26,16 +26,16 @@ export const plans: Array<{
     id: "pro",
     name: "Pro",
     price: 21900,
-    description: "O CRM completo para vender com autonomia, sem chat ou automações.",
-    features: ["Tudo do Essencial", "Catálogo e recursos do CRM", "Sem chat, IA ou fluxos de atendimento", "Até 3 usuários"],
+    description: "CRM completo com atendimento humano pelo WhatsApp.",
+    features: ["Tudo do Essencial", "WhatsApp com atendimento humano", "Catálogo de produtos", "Até 3 usuários"],
     seats: 3,
   },
   {
     id: "scale",
     name: "Scale",
-    price: 24900,
+    price: 35900,
     description: "A experiência completa para sua equipe vender com mais organização.",
-    features: ["Tudo do Pro", "Chat e canais de atendimento", "Assistente de IA e fluxos de atendimento", "Até 5 usuários"],
+    features: ["Tudo do Pro", "Chat do site e e-mail", "Assistente de IA e fluxos de atendimento", "Até 5 usuários"],
     seats: 5,
     featured: true,
   },
@@ -44,6 +44,7 @@ export const plans: Array<{
 export default function Plans({ meRole }: { meRole: string }) {
   const [available, setAvailable] = useState<PlanId[]>([]);
   const [dynamic, setDynamic] = useState(false);
+  const [asaasSandbox, setAsaasSandbox] = useState(false);
   const [error, setError] = useState("");
   const [loadingPlan, setLoadingPlan] = useState<PlanId | null>(null);
   const [annual, setAnnual] = useState(false);
@@ -51,7 +52,7 @@ export default function Plans({ meRole }: { meRole: string }) {
 
   useEffect(() => {
     api<BillingPlans>("/api/billing/plans")
-      .then((result) => { setAvailable(result.available); setDynamic(result.dynamic); })
+      .then((result) => { setAvailable(result.available); setDynamic(result.dynamic); setAsaasSandbox(result.provider === "asaas-sandbox"); })
       .catch((e) => setError(errorMessage(e)));
   }, []);
 
@@ -76,7 +77,7 @@ export default function Plans({ meRole }: { meRole: string }) {
         <div>
           <p className="eyebrow green">PLANOS AV FLOW</p>
           <h1>Escolha seu plano</h1>
-          <p>Escolha o período de acesso. O pagamento é processado pela InfinitePay.</p>
+          <p>{asaasSandbox ? "Ambiente de testes Asaas: nenhuma contratação será ativada." : "Escolha o período de acesso. O pagamento é processado pela InfinitePay."}</p>
         </div>
       </div>
       {error && <p className="auth-error" role="alert">{error}</p>}
@@ -105,7 +106,7 @@ export default function Plans({ meRole }: { meRole: string }) {
               onClick={() => void subscribe(plan.id)}
             >
               <CreditCard size={16} />
-              {loadingPlan === plan.id ? "Abrindo pagamento..." : available.includes(plan.id) ? "Assinar com InfinitePay" : "Link em configuração"}
+              {loadingPlan === plan.id ? "Abrindo pagamento..." : available.includes(plan.id) ? (asaasSandbox ? "Testar com Asaas" : "Assinar com InfinitePay") : "Link em configuração"}
               {available.includes(plan.id) && <ArrowUpRight size={15} />}
             </button>
           </article>
@@ -115,7 +116,7 @@ export default function Plans({ meRole }: { meRole: string }) {
         <div className="panel-title">
           <div>
             <p className="eyebrow green">COMPARATIVO DE MERCADO</p>
-            <h2>Mais equipe, por um valor competitivo</h2>
+            <h2>Compare os custos para sua equipe</h2>
             <p>Referência de custo mensal para uma equipe de 3 pessoas.</p>
           </div>
         </div>
@@ -125,7 +126,7 @@ export default function Plans({ meRole }: { meRole: string }) {
             <tbody>
               <tr><td>Pipedrive</td><td>~R$ 81</td><td>~R$ 243</td></tr>
               <tr><td>Kommo</td><td>~R$ 86–193</td><td>~R$ 258–579</td></tr>
-              <tr className="benchmark-highlight"><td><b>AV Flow Scale</b><span className="benchmark-tag">Até 5 usuários incluídos</span></td><td><b>R$ 83</b></td><td><b>R$ 249</b><span className="benchmark-tag">Preço mensal para a equipe</span></td></tr>
+              <tr className="benchmark-highlight"><td><b>AV Flow Scale</b><span className="benchmark-tag">Até 5 usuários incluídos</span></td><td><b>R$ 119,67</b></td><td><b>R$ 359</b><span className="benchmark-tag">Preço mensal para a equipe</span></td></tr>
             </tbody>
           </table>
         </div>
@@ -137,8 +138,8 @@ export default function Plans({ meRole }: { meRole: string }) {
       <section className="billing-note">
         <span className="billing-icon"><ShieldCheck size={20} /></span>
         <div>
-          <h3>Pagamento seguro pela InfinitePay</h3>
-          <p>{dynamic ? "O pagamento é avulso e a renovação não é automática." : "A recorrência é cobrada pela InfinitePay; a ativação e renovação no AV Flow precisam de confirmação manual."}</p>
+          <h3>{asaasSandbox ? "Checkout Asaas em testes" : "Pagamento seguro pela InfinitePay"}</h3>
+          <p>{asaasSandbox ? "Não use dados reais: a confirmação de pagamento e ativação automática ainda não estão disponíveis." : dynamic ? "O pagamento é avulso e a renovação não é automática." : "A recorrência é cobrada pela InfinitePay; a ativação e renovação no AV Flow precisam de confirmação manual."}</p>
         </div>
       </section>
     </>
