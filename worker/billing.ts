@@ -515,6 +515,7 @@ const messages = (trial: boolean, stage: 1 | 2 | 3) => {
 export async function sendBillingReminders(env: Env) {
   if (!env.RESEND_API_KEY || !env.EMAIL_FROM) return { sent: 0 }
 
+  const protectAsaas = env.ASAAS_ENVIRONMENT === "sandbox"
   const rows = await env.DB.prepare(
     `SELECT s.organization_id organizationId, s.status, s.reminder_stage stage,
         (s.period_ends_at <= CURRENT_TIMESTAMP) expired,
@@ -524,7 +525,10 @@ export async function sendBillingReminders(env: Env) {
      WHERE s.reminder_stage < 3 AND s.period_ends_at IS NOT NULL
        AND s.period_ends_at <= datetime('now', '+2 days')
        AND NOT EXISTS(SELECT 1 FROM organization_members m JOIN users u ON u.id = m.user_id
-                      WHERE m.organization_id = s.organization_id AND u.platform_role = 'superadmin')`,
+                      WHERE m.organization_id = s.organization_id AND u.platform_role = 'superadmin')
+       ${protectAsaas ? `AND NOT EXISTS (SELECT 1 FROM asaas_subscriptions a WHERE a.organization_id = s.organization_id)
+       AND NOT EXISTS (SELECT 1 FROM asaas_checkout_attempts a WHERE a.organization_id = s.organization_id
+                       AND a.status IN ('creating','ready','uncertain','completed'))` : ""}`,
   ).all<Candidate>()
 
   let sent = 0

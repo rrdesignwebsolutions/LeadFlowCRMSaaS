@@ -15,9 +15,11 @@ import {
   confirmPublicCheckout,
   createPublicCheckout,
   publicCheckoutStatus,
+  sendBillingReminders,
   subscriptionFor,
 } from "../worker/billing"
 
+import { cleanupInactiveAccounts } from "../worker/cleanup"
 import { supportRoutes } from "../worker/support"
 
 function setup() {
@@ -120,6 +122,59 @@ function setup() {
 
 afterEach(() => {
   vi.unstubAllGlobals()
+})
+
+describe("manutenção de contas Asaas em homologação", () => {
+  it("preserva empresas com contratação Asaas ao limpar contas inativas ou não verificadas", async () => {
+    const { db, env } = setup()
+    db.exec(`
+      UPDATE organizations SET created_at=datetime('now','-30 days');
+      UPDATE users SET created_at=datetime('now','-30 days');
+      INSERT INTO asaas_checkout_attempts(id,organization_id,plan,cycle,amount_cents,first_due_date,status)
+        VALUES('attempt','org','pro','monthly',21900,'2030-01-01','uncertain');
+      INSERT INTO asaas_subscriptions(organization_id,subscription_id,checkout_id,plan,cycle)
+        VALUES('other','asaas-sub','checkout','pro','monthly');
+      INSERT INTO organizations(id,name,slug,created_at)
+        VALUES('empty','Vazia','vazia',datetime('now','-30 days'));
+      INSERT INTO users(id,email,name,password_hash,password_salt,email_verified_at)
+        VALUES('empty-user','empty@example.test','Usuário','hash','salt',CURRENT_TIMESTAMP);
+      INSERT INTO organization_members(organization_id,user_id,role)
+        VALUES('empty','empty-user','admin');
+    `)
+    const sandboxEnv = { ...env, ASAAS_ENVIRONMENT: "sandbox" }
+    expect(await cleanupInactiveAccounts(sandboxEnv)).toEqual({ organizations: 1 })
+    expect(db.prepare("SELECT id FROM organizations ORDER BY id").all()).toEqual([{ id: "org" }, { id: "other" }])
+    expect(db.prepare("SELECT id FROM users WHERE id='user'").get()).toEqual({ id: "user" })
+    db.close()
+  })
+
+  it("não envia lembrete de assinatura expirada para conta Asaas, mas mantém os demais lembretes", async () => {
+    const { db, env } = setup()
+    db.exec(`
+      UPDATE users SET email_verified_at=CURRENT_TIMESTAMP;
+      UPDATE subscriptions SET period_ends_at=datetime('now','-4 days');
+      INSERT INTO asaas_subscriptions(organization_id,subscription_id,checkout_id,plan,cycle)
+        VALUES('org','asaas-sub','checkout','pro','monthly');
+      INSERT INTO asaas_payments(payment_id,subscription_id,due_date,amount_cents,paid,paid_through,sync_token)
+        VALUES('payment','asaas-sub','2026-01-01',21900,1,datetime('now','+20 days'),'sync');
+      INSERT INTO users(id,email,name,password_hash,password_salt,email_verified_at)
+        VALUES('other-user','other@example.test','Outra','hash','salt',CURRENT_TIMESTAMP);
+      INSERT INTO organization_members(organization_id,user_id,role)
+        VALUES('other','other-user','admin');
+      INSERT INTO subscriptions(id,organization_id,status,plan,period_ends_at)
+        VALUES('other-sub','other','trialing','pro',datetime('now','-4 days'));
+    `)
+    const send = vi.fn(async () => new Response(null, { status: 200 }))
+    vi.stubGlobal("fetch", send)
+    const enabled = { ...env, ASAAS_ENVIRONMENT: "sandbox", ASAAS_ACCOUNT_CHECKOUT_ENABLED: "true" }
+    expect(await sendBillingReminders(enabled)).toEqual({ sent: 1 })
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(db.prepare("SELECT reminder_stage FROM subscriptions WHERE organization_id='org'").get())
+      .toEqual({ reminder_stage: 0 })
+    expect(db.prepare("SELECT reminder_stage FROM subscriptions WHERE organization_id='other'").get())
+      .toEqual({ reminder_stage: 3 })
+    db.close()
+  })
 })
 
 describe("checkout público", () => {

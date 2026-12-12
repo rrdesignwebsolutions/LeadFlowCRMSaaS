@@ -216,12 +216,44 @@ describe("conciliação Asaas em homologação", () => {
     db.close()
   })
 
+  it("recovers a subscription from an early payment event only after verifying checkout and payment", async () => {
+    const { db, env, event } = setup()
+    const enabled = { ...env, ASAAS_ACCOUNT_CHECKOUT_ENABLED: "true" }
+    db.exec(`
+      UPDATE subscriptions SET period_ends_at=datetime('now','-1 second');
+      UPDATE asaas_checkout_attempts SET checkout_id='checkout-1',status='ready',first_due_date=date('now');
+    `)
+    const due = (db.prepare("SELECT date('now') due").get() as { due: string }).due
+    let subscriptionValue = 119
+    let paymentStatus = "PENDING"
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => Response.json(
+      url.includes("/subscriptions/")
+        ? { id: "asaas-sub-1", checkoutSession: "checkout-1", billingType: "CREDIT_CARD", cycle: "MONTHLY", value: subscriptionValue }
+        : { id: "pay-1", subscription: "asaas-sub-1", billingType: "CREDIT_CARD", value: 219,
+            dueDate: due, status: paymentStatus, deleted: false },
+    )))
+    event("early-payment", "PAYMENT_CONFIRMED", null, null, "asaas-sub-1", "pay-1")
+
+    expect(await reconcileAsaasEvent(enabled, "early-payment")).toBe(false)
+    expect(db.prepare("SELECT COUNT(*) count FROM asaas_subscriptions").get()).toEqual({ count: 0 })
+    subscriptionValue = 219
+    expect(await reconcileAsaasEvent(enabled, "early-payment")).toBe(false)
+    expect((await subscriptionFor(enabled, "org")).status).toBe("expired")
+    paymentStatus = "CONFIRMED"
+    expect(await reconcileAsaasEvent(enabled, "early-payment")).toBe(true)
+    expect((await subscriptionFor(enabled, "org")).status).toBe("active")
+    event("late-subscription", "SUBSCRIPTION_CREATED", null, null, "asaas-sub-1")
+    expect(await reconcileAsaasEvent(enabled, "late-subscription")).toBe(true)
+    expect(db.prepare("SELECT COUNT(*) count FROM asaas_subscriptions").get()).toEqual({ count: 1 })
+    db.close()
+  })
+
   it("only grants the purchased plan after a verified payment and the trial deadline, and revokes a refunded period", async () => {
     const { db, env, event } = setup()
     const enabled = { ...env, ASAAS_ACCOUNT_CHECKOUT_ENABLED: "true" }
     db.exec(`
       UPDATE subscriptions SET plan='scale',period_ends_at=datetime('now','+1 day');
-      UPDATE asaas_checkout_attempts SET checkout_id='checkout-1',status='completed',first_due_date='2020-01-01';
+      UPDATE asaas_checkout_attempts SET checkout_id='checkout-1',status='completed',first_due_date=date('now');
       INSERT INTO asaas_subscriptions(organization_id,subscription_id,checkout_id,plan,cycle)
         VALUES('org','asaas-sub-1','checkout-1','pro','monthly');
     `)
@@ -250,16 +282,18 @@ describe("conciliação Asaas em homologação", () => {
   it("keeps payment events pending for mismatched amounts, delayed provider state or an active lock", async () => {
     const { db, env, event } = setup()
     db.exec(`
-      UPDATE asaas_checkout_attempts SET checkout_id='checkout-1',status='completed',first_due_date='2020-01-01';
+      UPDATE asaas_checkout_attempts SET checkout_id='checkout-1',status='completed',first_due_date='2020-01-31';
       INSERT INTO asaas_subscriptions(organization_id,subscription_id,checkout_id,plan,cycle)
         VALUES('org','asaas-sub-1','checkout-1','pro','monthly');
     `)
     event("payment", "PAYMENT_CONFIRMED", null, null, "asaas-sub-1", "pay-1")
     let value = 119
     let status = "CONFIRMED"
+    let dueDate = "2028-01-31"
+    let paymentId = "pay-1"
     vi.stubGlobal("fetch", vi.fn().mockImplementation(() => Promise.resolve(Response.json({
-      id: "pay-1", subscription: "asaas-sub-1", billingType: "CREDIT_CARD", value,
-      dueDate: "2028-01-31", status, deleted: false,
+      id: paymentId, subscription: "asaas-sub-1", billingType: "CREDIT_CARD", value,
+      dueDate, status, deleted: false,
     }))))
     expect(await reconcileAsaasEvent(env, "payment")).toBe(false)
     value = 219
@@ -272,13 +306,19 @@ describe("conciliação Asaas em homologação", () => {
     expect(await reconcileAsaasEvent(env, "payment")).toBe(true)
     expect(db.prepare("SELECT paid,paid_through FROM asaas_payments").get())
       .toEqual({ paid: 1, paid_through: "2028-02-29 03:00:00" })
+    dueDate = "2028-02-29"
+    paymentId = "pay-2"
+    event("renewal", "PAYMENT_CONFIRMED", null, null, "asaas-sub-1", paymentId)
+    expect(await reconcileAsaasEvent(env, "renewal")).toBe(true)
+    expect(db.prepare("SELECT paid_through FROM asaas_payments WHERE payment_id='pay-2'").get())
+      .toEqual({ paid_through: "2028-03-31 03:00:00" })
     db.close()
   })
 
   it("uses the provider's current payment status when events are delivered out of order", async () => {
     const { db, env, event } = setup()
     db.exec(`
-      UPDATE asaas_checkout_attempts SET checkout_id='checkout-1',status='completed',first_due_date='2020-01-01';
+      UPDATE asaas_checkout_attempts SET checkout_id='checkout-1',status='completed',first_due_date='2020-01-31';
       INSERT INTO asaas_subscriptions(organization_id,subscription_id,checkout_id,plan,cycle)
         VALUES('org','asaas-sub-1','checkout-1','pro','monthly');
     `)
@@ -295,7 +335,7 @@ describe("conciliação Asaas em homologação", () => {
   it("does not commit a stale payment response after another worker acquires the lock", async () => {
     const { db, env, event } = setup()
     db.exec(`
-      UPDATE asaas_checkout_attempts SET checkout_id='checkout-1',status='completed',first_due_date='2020-01-01';
+      UPDATE asaas_checkout_attempts SET checkout_id='checkout-1',status='completed',first_due_date='2020-01-31';
       INSERT INTO asaas_subscriptions(organization_id,subscription_id,checkout_id,plan,cycle)
         VALUES('org','asaas-sub-1','checkout-1','pro','monthly');
     `)

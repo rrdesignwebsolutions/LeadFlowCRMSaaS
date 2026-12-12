@@ -56,6 +56,49 @@ export async function processPendingAsaasEvents(env: Env): Promise<void> {
   }
 }
 
+async function linkAsaasSubscription(env: Env, subscriptionId: string): Promise<string | null> {
+  const subscription = await getAsaasSubscription(env, subscriptionId)
+  if (subscription.id !== subscriptionId ||
+      typeof subscription.checkoutSession !== "string" ||
+      !subscription.checkoutSession ||
+      subscription.billingType !== "CREDIT_CARD" ||
+      typeof subscription.value !== "number" || !Number.isFinite(subscription.value))
+    return null
+
+  const checkoutId = subscription.checkoutSession
+  const attempt = await env.DB.prepare(
+    `SELECT id,amount_cents amount,cycle FROM asaas_checkout_attempts
+     WHERE checkout_id=? AND status IN ('creating','ready','uncertain','completed')`,
+  ).bind(checkoutId).first<Attempt>()
+  if (!attempt || subscription.cycle !== (attempt.cycle === "annual" ? "YEARLY" : "MONTHLY") ||
+      Math.abs(subscription.value * 100 - attempt.amount) > 0.000001)
+    return null
+
+  await env.DB.batch([
+    env.DB.prepare(
+      `INSERT INTO asaas_subscriptions(organization_id,subscription_id,checkout_id,plan,cycle)
+       SELECT organization_id,?,checkout_id,plan,cycle FROM asaas_checkout_attempts
+       WHERE id=? AND checkout_id=? AND amount_cents=? AND cycle=?
+         AND status IN ('creating','ready','uncertain','completed')
+       ON CONFLICT DO NOTHING`,
+    ).bind(subscriptionId, attempt.id, checkoutId, attempt.amount, attempt.cycle),
+    env.DB.prepare(
+      `UPDATE asaas_checkout_attempts SET status='completed',updated_at=CURRENT_TIMESTAMP
+       WHERE id=? AND checkout_id=? AND EXISTS (
+         SELECT 1 FROM asaas_subscriptions
+         WHERE organization_id=asaas_checkout_attempts.organization_id
+           AND checkout_id=? AND subscription_id=?
+       )`,
+    ).bind(attempt.id, checkoutId, checkoutId, subscriptionId),
+  ])
+  const linked = await env.DB.prepare(
+    `SELECT 1 linked FROM asaas_subscriptions s JOIN asaas_checkout_attempts a
+       ON a.organization_id=s.organization_id AND a.checkout_id=s.checkout_id
+     WHERE s.subscription_id=? AND s.checkout_id=? AND a.id=? AND a.status='completed'`,
+  ).bind(subscriptionId, checkoutId, attempt.id).first<{ linked: number }>()
+  return linked ? checkoutId : null
+}
+
 export async function reconcileAsaasEvent(env: Env, eventId: string): Promise<boolean> {
   if (env.ASAAS_ENVIRONMENT !== "sandbox" || !env.ASAAS_API_KEY)
     throw new Error("Conciliação Asaas indisponível.")
@@ -82,61 +125,37 @@ export async function reconcileAsaasEvent(env: Env, eventId: string): Promise<bo
       ).bind(eventId, event.checkoutReference, event.checkoutId),
     ])
   } else if (event.event === "SUBSCRIPTION_CREATED" && event.subscriptionId) {
-    const subscription = await getAsaasSubscription(env, event.subscriptionId)
-    if (subscription.id !== event.subscriptionId ||
-        typeof subscription.checkoutSession !== "string" ||
-        !subscription.checkoutSession ||
-        subscription.billingType !== "CREDIT_CARD" ||
-        typeof subscription.value !== "number" || !Number.isFinite(subscription.value))
-      return false
-
-    const attempt = await env.DB.prepare(
-      `SELECT id,amount_cents amount,cycle FROM asaas_checkout_attempts
-       WHERE checkout_id=? AND status IN ('creating','ready','uncertain','completed')`,
-    ).bind(subscription.checkoutSession).first<Attempt>()
-    if (!attempt || subscription.cycle !== (attempt.cycle === "annual" ? "YEARLY" : "MONTHLY") ||
-        Math.abs(subscription.value * 100 - attempt.amount) > 0.000001)
-      return false
-
-    await env.DB.batch([
-      env.DB.prepare(
-        `INSERT INTO asaas_subscriptions(organization_id,subscription_id,checkout_id,plan,cycle)
-         SELECT organization_id,?,checkout_id,plan,cycle FROM asaas_checkout_attempts
-         WHERE id=? AND checkout_id=? AND amount_cents=? AND cycle=?
-           AND status IN ('creating','ready','uncertain','completed')
-         ON CONFLICT DO NOTHING`,
-      ).bind(event.subscriptionId, attempt.id, subscription.checkoutSession, attempt.amount, attempt.cycle),
-      env.DB.prepare(
-        `UPDATE asaas_checkout_attempts SET status='completed',updated_at=CURRENT_TIMESTAMP
-         WHERE id=? AND checkout_id=? AND EXISTS (
-           SELECT 1 FROM asaas_subscriptions
-           WHERE organization_id=asaas_checkout_attempts.organization_id
-             AND checkout_id=? AND subscription_id=?
-         )`,
-      ).bind(attempt.id, subscription.checkoutSession, subscription.checkoutSession, event.subscriptionId),
-      env.DB.prepare(
-        `UPDATE asaas_events SET status='processed',processed_at=CURRENT_TIMESTAMP
-         WHERE id=? AND status='pending' AND EXISTS (
-           SELECT 1 FROM asaas_subscriptions WHERE checkout_id=? AND subscription_id=?
-         )`,
-      ).bind(eventId, subscription.checkoutSession, event.subscriptionId),
-    ])
+    const checkoutId = await linkAsaasSubscription(env, event.subscriptionId)
+    if (!checkoutId) return false
+    await env.DB.prepare(
+      `UPDATE asaas_events SET status='processed',processed_at=CURRENT_TIMESTAMP
+       WHERE id=? AND status='pending' AND EXISTS (
+         SELECT 1 FROM asaas_subscriptions WHERE checkout_id=? AND subscription_id=?
+       )`,
+    ).bind(eventId, checkoutId, event.subscriptionId).run()
   } else if (PAYMENT_EVENTS.includes(event.event) && event.subscriptionId && event.paymentId) {
+    const linked = await env.DB.prepare(
+      "SELECT 1 linked FROM asaas_subscriptions WHERE subscription_id=?",
+    ).bind(event.subscriptionId).first<{ linked: number }>()
+    if (!linked && !await linkAsaasSubscription(env, event.subscriptionId)) return false
     return reconcilePayment(env, eventId, event.event, event.subscriptionId, event.paymentId)
   } else {
     return false
   }
 
-  function paidThrough(dueDate: string, cycle: string): string | null {
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(dueDate) || (cycle !== "monthly" && cycle !== "annual"))
+  function paidThrough(dueDate: string, firstDueDate: string, cycle: string): string | null {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(dueDate) || !/^\d{4}-\d{2}-\d{2}$/.test(firstDueDate) ||
+        (cycle !== "monthly" && cycle !== "annual"))
       return null
     const date = new Date(`${dueDate}T00:00:00.000Z`)
-    if (Number.isNaN(date.getTime()) || date.toISOString().slice(0, 10) !== dueDate) return null
-    const day = date.getUTCDate()
+    const first = new Date(`${firstDueDate}T00:00:00.000Z`)
+    if (Number.isNaN(date.getTime()) || date.toISOString().slice(0, 10) !== dueDate ||
+        Number.isNaN(first.getTime()) || first.toISOString().slice(0, 10) !== firstDueDate)
+      return null
     date.setUTCDate(1)
     date.setUTCMonth(date.getUTCMonth() + (cycle === "annual" ? 12 : 1))
     const lastDay = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1, 0)).getUTCDate()
-    date.setUTCDate(Math.min(day, lastDay))
+    date.setUTCDate(Math.min(first.getUTCDate(), lastDay))
     date.setUTCHours(3)
     return date.toISOString().slice(0, 19).replace("T", " ")
   }
@@ -171,7 +190,7 @@ export async function reconcileAsaasEvent(env: Env, eventId: string): Promise<bo
       if (typeof original !== "number" || !Number.isFinite(original) ||
           Math.abs(original * 100 - linked.amount) > 0.000001)
         return false
-      const through = paidThrough(payment.dueDate, linked.cycle)
+      const through = paidThrough(payment.dueDate, linked.firstDueDate, linked.cycle)
       if (!through || payment.dueDate < linked.firstDueDate) return false
 
       const refunds = payment.refunds
