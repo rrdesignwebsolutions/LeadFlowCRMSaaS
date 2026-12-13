@@ -3,7 +3,26 @@ import { ArrowUpRight, Check, CreditCard, ShieldCheck, Sparkles } from "lucide-r
 import { api, errorMessage, money } from "./api";
 
 export type PlanId = "essencial" | "pro" | "scale";
-type BillingPlans = { available: PlanId[]; dynamic: boolean; provider?: "asaas-sandbox" };
+type BillingPlans = {
+  available: PlanId[]
+  dynamic: boolean
+  provider?: "asaas" | "asaas-sandbox" | null
+  environment?: "sandbox" | "production" | null
+  currentPlan?: PlanId | null
+  currentCycle?: "monthly" | "annual" | null
+  hasAsaasSubscription?: boolean
+  subscriptionStatus?: "ACTIVE" | "INACTIVE" | "DELETED" | null
+  canceledAt?: string | null
+  accessEndsAt?: string | null
+  latestPayment?: {
+    paymentId: string
+    providerStatus: string
+    chargebackStatus: string | null
+    paid: number
+    paidThrough: string
+    refundStatus: "creating" | "uncertain" | "requested" | "completed" | "failed" | null
+  } | null
+}
 
 export const plans: Array<{
   id: PlanId;
@@ -44,22 +63,56 @@ export const plans: Array<{
 export default function Plans({ meRole }: { meRole: string }) {
   const [available, setAvailable] = useState<PlanId[]>([]);
   const [dynamic, setDynamic] = useState(false);
-  const [asaasSandbox, setAsaasSandbox] = useState(false);
+  const [provider, setProvider] = useState<BillingPlans["provider"]>(null);
+  const [environment, setEnvironment] = useState<BillingPlans["environment"]>(null);
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
   const [loadingPlan, setLoadingPlan] = useState<PlanId | null>(null);
+  const [configuringWebhook, setConfiguringWebhook] = useState(false);
   const [annual, setAnnual] = useState(false);
+  const [currentPlan, setCurrentPlan] = useState<PlanId | null>(null);
+  const [hasAsaasSubscription, setHasAsaasSubscription] = useState(false);
+  const [subscriptionStatus, setSubscriptionStatus] = useState<BillingPlans["subscriptionStatus"]>(null);
+  const [accessEndsAt, setAccessEndsAt] = useState<string | null>(null);
+  const [latestPayment, setLatestPayment] = useState<BillingPlans["latestPayment"]>(null);
+  const [cancelling, setCancelling] = useState(false);
+  const [requestingRefund, setRequestingRefund] = useState(false);
   const isAdmin = meRole === "admin";
+  const asaasEnabled = provider === "asaas" || provider === "asaas-sandbox";
+  const asaasSandbox = provider === "asaas-sandbox";
+  const changingAsaasPlan = asaasEnabled && subscriptionStatus === "ACTIVE";
 
   useEffect(() => {
     api<BillingPlans>("/api/billing/plans")
-      .then((result) => { setAvailable(result.available); setDynamic(result.dynamic); setAsaasSandbox(result.provider === "asaas-sandbox"); })
+      .then((result) => {
+        setAvailable(result.available);
+        setDynamic(result.dynamic);
+        setProvider(result.provider ?? null);
+        setEnvironment(result.environment ?? null);
+        setCurrentPlan(result.currentPlan ?? null);
+        setHasAsaasSubscription(result.hasAsaasSubscription ?? false);
+        setSubscriptionStatus(result.subscriptionStatus ?? null);
+        setAccessEndsAt(result.accessEndsAt ?? null);
+        setLatestPayment(result.latestPayment ?? null);
+        setAnnual(result.currentCycle === "annual");
+      })
       .catch((e) => setError(errorMessage(e)));
   }, []);
 
   async function subscribe(planId: PlanId) {
     setError("");
+    setNotice("");
     setLoadingPlan(planId);
     try {
+      if (changingAsaasPlan) {
+        await api<{ ok: boolean }>("/api/billing/plan-change", {
+          method: "POST",
+          body: { planId },
+        });
+        setCurrentPlan(planId);
+        setNotice("Plano alterado. Os recursos do novo plano já estão disponíveis; o novo valor será aplicado às próximas cobranças, sem alterar faturas já emitidas.");
+        return;
+      }
       const { checkoutUrl } = await api<{ checkoutUrl: string }>("/api/billing/checkout", {
         method: "POST",
         body: { planId, cycle: annual ? "annual" : "monthly" },
@@ -67,9 +120,101 @@ export default function Plans({ meRole }: { meRole: string }) {
       window.location.assign(checkoutUrl);
     } catch (e) {
       setError(errorMessage(e));
+    } finally {
       setLoadingPlan(null);
     }
   }
+
+  async function configureWebhook() {
+    setError("");
+    setNotice("");
+    setConfiguringWebhook(true);
+    try {
+      await api("/api/billing/asaas/webhook", { method: "POST" });
+      setNotice(asaasSandbox
+        ? "Webhook do Asaas Sandbox configurado. Eventos de teste serão conciliados automaticamente."
+        : "Webhook do Asaas configurado. Eventos de cobrança serão conciliados automaticamente.");
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setConfiguringWebhook(false);
+    }
+  }
+
+  async function cancelSubscription() {
+    if (!window.confirm(
+      "Cancelar a assinatura no Asaas? Isso interrompe as próximas renovações e remove cobranças pendentes. O acesso continua até o fim do período já pago.",
+    )) return;
+    setError("");
+    setNotice("");
+    setCancelling(true);
+    try {
+      const result = await api<{ canceled: boolean; paidThrough: string | null }>(
+        "/api/billing/cancel",
+        { method: "POST" },
+      );
+      setSubscriptionStatus("DELETED");
+      setHasAsaasSubscription(false);
+      setAccessEndsAt(result.paidThrough);
+      setNotice(result.paidThrough
+        ? `Assinatura cancelada. O acesso permanece até ${new Date(`${result.paidThrough.replace(" ", "T")}Z`).toLocaleDateString("pt-BR")}.`
+        : "Assinatura cancelada. Não há período pago futuro registrado.");
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setCancelling(false);
+    }
+  }
+
+  async function requestRefund() {
+    if (!latestPayment || !window.confirm(
+      "Solicitar o estorno integral desta cobrança? O processamento pode levar até 10 dias úteis. O acesso só será revisto quando o Asaas confirmar o estorno.",
+    )) return;
+    setError("");
+    setNotice("");
+    setRequestingRefund(true);
+    try {
+      const result = await api<{
+        status: "creating" | "uncertain" | "requested" | "completed" | "failed"
+      }>("/api/billing/refund", {
+        method: "POST",
+        body: { paymentId: latestPayment.paymentId },
+      });
+      setLatestPayment({ ...latestPayment, refundStatus: result.status });
+      setNotice(result.status === "completed"
+        ? "O estorno integral foi confirmado pelo Asaas."
+        : "Solicitação enviada ao Asaas. Acompanhe o status nesta tela.");
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setRequestingRefund(false);
+    }
+  }
+
+  const paymentState = (() => {
+    if (!latestPayment) return null;
+    if (latestPayment.chargebackStatus && latestPayment.chargebackStatus !== "REVERSED")
+      return "Em contestação de pagamento";
+    if (latestPayment.chargebackStatus === "REVERSED")
+      return "Contestação revertida";
+    if (latestPayment.refundStatus === "completed") return "Estorno concluído";
+    if (latestPayment.refundStatus === "requested") return "Estorno em processamento";
+    if (latestPayment.refundStatus === "uncertain") return "Estorno aguardando verificação";
+    if (latestPayment.refundStatus === "failed") return "Estorno não concluído";
+    if (latestPayment.providerStatus === "OVERDUE") return "Pagamento vencido";
+    if (latestPayment.providerStatus === "REFUNDED") return "Estorno concluído";
+    if (latestPayment.providerStatus === "REFUND_IN_PROGRESS") return "Estorno em processamento";
+    if (latestPayment.paid) return "Pagamento confirmado";
+    return "Pagamento pendente";
+  })();
+
+  const canRequestRefund = Boolean(
+    isAdmin &&
+    latestPayment?.paid &&
+    ["CONFIRMED", "RECEIVED"].includes(latestPayment.providerStatus) &&
+    !latestPayment.chargebackStatus &&
+    (!latestPayment.refundStatus || latestPayment.refundStatus === "failed"),
+  );
 
   return (
     <>
@@ -77,15 +222,23 @@ export default function Plans({ meRole }: { meRole: string }) {
         <div>
           <p className="eyebrow green">PLANOS AV FLOW</p>
           <h1>Escolha seu plano</h1>
-          <p>{asaasSandbox ? "Ambiente de testes Asaas: nenhuma contratação será ativada." : "Escolha o período de acesso. O pagamento é processado pela InfinitePay."}</p>
+          <p>{asaasSandbox
+            ? "Ambiente isolado de testes Asaas; use somente dados fictícios."
+            : environment === "production"
+              ? "Assinaturas recorrentes processadas pelo Asaas."
+              : "A contratação online está temporariamente indisponível."}</p>
         </div>
       </div>
       {error && <p className="auth-error" role="alert">{error}</p>}
+      {notice && <p className="callout" role="status">{notice}</p>}
       {!isAdmin && <p className="callout" role="status">Somente o administrador da empresa pode contratar ou alterar o plano.</p>}
       <div style={{ display: "flex", gap: 8, margin: "12px 0" }} role="group" aria-label="Periodicidade">
-        <button className={annual ? "button secondary" : "button"} onClick={() => setAnnual(false)}>Mensal</button>
-        <button className={annual ? "button" : "button secondary"} disabled={!dynamic} onClick={() => setAnnual(true)}>Anual · 2 meses grátis</button>
+        <button className={annual ? "button secondary" : "button"} disabled={changingAsaasPlan} onClick={() => setAnnual(false)}>Mensal</button>
+        <button className={annual ? "button" : "button secondary"} disabled={!dynamic || changingAsaasPlan} onClick={() => setAnnual(true)}>Anual · 2 meses grátis</button>
       </div>
+      {changingAsaasPlan && <p className="callout" role="status">
+        A periodicidade {annual ? "anual" : "mensal"} da assinatura será mantida. A troca libera os recursos do novo plano imediatamente e altera o preço nas próximas cobranças; cobranças já emitidas não mudam.
+      </p>}
       <div className="pricing-grid">
         {plans.map((plan) => (
           <article className={plan.featured ? "pricing-card featured" : "pricing-card"} key={plan.id}>
@@ -102,11 +255,19 @@ export default function Plans({ meRole }: { meRole: string }) {
             </ul>
             <button
               className={plan.featured ? "button pricing-action" : "button secondary pricing-action"}
-              disabled={!isAdmin || !available.includes(plan.id) || loadingPlan !== null}
+              disabled={!isAdmin || !available.includes(plan.id) || loadingPlan !== null ||
+                (changingAsaasPlan && currentPlan === plan.id) ||
+                (hasAsaasSubscription && !changingAsaasPlan)}
               onClick={() => void subscribe(plan.id)}
             >
               <CreditCard size={16} />
-              {loadingPlan === plan.id ? "Abrindo pagamento..." : available.includes(plan.id) ? (asaasSandbox ? "Testar com Asaas" : "Assinar com InfinitePay") : "Link em configuração"}
+              {loadingPlan === plan.id
+                ? (changingAsaasPlan ? "Alterando plano..." : "Abrindo pagamento...")
+                : changingAsaasPlan && currentPlan === plan.id
+                  ? "Plano atual"
+                  : available.includes(plan.id)
+                    ? (changingAsaasPlan ? `Mudar para ${plan.name}` : asaasSandbox ? "Testar com Asaas" : "Assinar com Asaas")
+                    : "Indisponível"}
               {available.includes(plan.id) && <ArrowUpRight size={15} />}
             </button>
           </article>
@@ -138,8 +299,44 @@ export default function Plans({ meRole }: { meRole: string }) {
       <section className="billing-note">
         <span className="billing-icon"><ShieldCheck size={20} /></span>
         <div>
-          <h3>{asaasSandbox ? "Checkout Asaas em testes" : "Pagamento seguro pela InfinitePay"}</h3>
-          <p>{asaasSandbox ? "Não use dados reais: a confirmação de pagamento e ativação automática ainda não estão disponíveis." : dynamic ? "O pagamento é avulso e a renovação não é automática." : "A recorrência é cobrada pela InfinitePay; a ativação e renovação no AV Flow precisam de confirmação manual."}</p>
+          <h3>{asaasSandbox ? "Checkout Asaas em testes" : "Cobrança e gestão pelo Asaas"}</h3>
+          <p>{asaasSandbox
+            ? "Homologação em Sandbox: use exclusivamente dados fictícios e cartões de teste do Asaas."
+            : "Renovações, pagamentos em atraso, cancelamentos, estornos e contestações são sincronizados pelo webhook do Asaas."}</p>
+          {asaasEnabled && isAdmin && <button
+            className="button secondary"
+            type="button"
+            disabled={configuringWebhook}
+            onClick={() => void configureWebhook()}
+          >
+            {configuringWebhook ? "Configurando webhook..." : `Configurar webhook${asaasSandbox ? " do Sandbox" : ""}`}
+          </button>}
+          {hasAsaasSubscription && isAdmin && <button
+            className="button secondary"
+            type="button"
+            disabled={cancelling}
+            onClick={() => void cancelSubscription()}
+          >
+            {cancelling ? "Cancelando..." : "Cancelar renovação"}
+          </button>}
+          {subscriptionStatus === "DELETED" && <p role="status">
+            Assinatura cancelada. {accessEndsAt
+              ? `O acesso permanece até ${new Date(`${accessEndsAt.replace(" ", "T")}Z`).toLocaleDateString("pt-BR")}.`
+              : "Não há período pago futuro registrado."}
+          </p>}
+          {paymentState && <p className="callout" role="status">
+            Último pagamento: {paymentState}.
+            {latestPayment?.paidThrough && ` Acesso pago até ${new Date(`${latestPayment.paidThrough.replace(" ", "T")}Z`).toLocaleDateString("pt-BR")}.`}
+          </p>}
+          {canRequestRefund && <button
+            className="button secondary"
+            type="button"
+            disabled={requestingRefund}
+            onClick={() => void requestRefund()}
+          >
+            {requestingRefund ? "Solicitando estorno..." : "Solicitar estorno integral"}
+          </button>}
+          {!asaasEnabled && <p>As credenciais de produção ainda não estão configuradas. Nenhuma cobrança real será iniciada.</p>}
         </div>
       </section>
     </>

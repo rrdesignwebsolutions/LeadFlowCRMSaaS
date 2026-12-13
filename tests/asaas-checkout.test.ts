@@ -34,6 +34,7 @@ function setup() {
     APP_ORIGIN: "https://sandbox.example.test",
     ASAAS_ENVIRONMENT: "sandbox",
     ASAAS_API_KEY: "test-key",
+    ASAAS_ACCOUNT_CHECKOUT_ENABLED: "true",
   } as unknown as Env
   return { db, env }
 }
@@ -124,13 +125,19 @@ describe("checkout Asaas por empresa", () => {
     db.close()
   })
 
-  it("refuses a second subscription and never contacts the provider in production", async () => {
+  it("refuses a second subscription and respects the production checkout flag", async () => {
     const { db, env } = setup()
     const fetchMock = vi.fn()
     vi.stubGlobal("fetch", fetchMock)
-    db.exec("INSERT INTO asaas_subscriptions(organization_id,subscription_id,checkout_id) VALUES('org','sub_123','check_123')")
+    db.exec(`INSERT INTO asaas_billing_subscriptions
+      (organization_id,subscription_id,checkout_id,plan,cycle,current_amount_cents)
+      VALUES('org','sub_123','check_123','pro','monthly',21900)`)
     await expect(createAccountAsaasCheckout(env, "org", "pro", "monthly")).rejects.toThrow(CheckoutUnavailable)
-    await expect(createAccountAsaasCheckout({ ...env, ASAAS_ENVIRONMENT: "production" }, "org", "pro", "monthly")).rejects.toThrow(CheckoutUnavailable)
+    await expect(createAccountAsaasCheckout({
+      ...env,
+      ASAAS_ENVIRONMENT: "production",
+      ASAAS_ACCOUNT_CHECKOUT_ENABLED: "false",
+    }, "org", "pro", "monthly")).rejects.toThrow(CheckoutUnavailable)
     expect(fetchMock).not.toHaveBeenCalled()
     db.close()
   })

@@ -11,15 +11,17 @@ import type { Env, Session } from "../worker/index"
 import worker, { sha256 } from "../worker/index"
 
 import {
-  claimPublicCheckout,
-  confirmPublicCheckout,
-  createPublicCheckout,
-  publicCheckoutStatus,
   sendBillingReminders,
   subscriptionFor,
 } from "../worker/billing"
 
 import { cleanupInactiveAccounts } from "../worker/cleanup"
+import {
+  claimPublicAsaasCheckout,
+  createPublicAsaasCheckout,
+  publicAsaasCheckoutStatus,
+  registerPublicAsaasCheckout,
+} from "../worker/asaas-public"
 import { supportRoutes } from "../worker/support"
 
 function setup() {
@@ -93,10 +95,6 @@ function setup() {
 
     APP_ORIGIN: "https://avflowcrm.com.br",
 
-    INFINITEPAY_API_KEY: "test-key",
-
-    INFINITEPAY_HANDLE: "test-handle",
-
     SUPPORT_EMAIL: "support@example.test",
 
     RESEND_API_KEY: "test-resend-key",
@@ -122,6 +120,7 @@ function setup() {
 
 afterEach(() => {
   vi.unstubAllGlobals()
+  vi.restoreAllMocks()
 })
 
 describe("manutenção de contas Asaas em homologação", () => {
@@ -132,8 +131,9 @@ describe("manutenção de contas Asaas em homologação", () => {
       UPDATE users SET created_at=datetime('now','-30 days');
       INSERT INTO asaas_checkout_attempts(id,organization_id,plan,cycle,amount_cents,first_due_date,status)
         VALUES('attempt','org','pro','monthly',21900,'2030-01-01','uncertain');
-      INSERT INTO asaas_subscriptions(organization_id,subscription_id,checkout_id,plan,cycle)
-        VALUES('other','asaas-sub','checkout','pro','monthly');
+      INSERT INTO asaas_billing_subscriptions
+        (organization_id,subscription_id,checkout_id,plan,cycle,current_amount_cents)
+        VALUES('other','asaas-sub','checkout','pro','monthly',21900);
       INSERT INTO organizations(id,name,slug,created_at)
         VALUES('empty','Vazia','vazia',datetime('now','-30 days'));
       INSERT INTO users(id,email,name,password_hash,password_salt,email_verified_at)
@@ -141,7 +141,11 @@ describe("manutenção de contas Asaas em homologação", () => {
       INSERT INTO organization_members(organization_id,user_id,role)
         VALUES('empty','empty-user','admin');
     `)
-    const sandboxEnv = { ...env, ASAAS_ENVIRONMENT: "sandbox" }
+    const sandboxEnv = {
+      ...env,
+      ASAAS_ENVIRONMENT: "sandbox",
+      ASAAS_ACCOUNT_CHECKOUT_ENABLED: "true",
+    }
     expect(await cleanupInactiveAccounts(sandboxEnv)).toEqual({ organizations: 1 })
     expect(db.prepare("SELECT id FROM organizations ORDER BY id").all()).toEqual([{ id: "org" }, { id: "other" }])
     expect(db.prepare("SELECT id FROM users WHERE id='user'").get()).toEqual({ id: "user" })
@@ -153,9 +157,10 @@ describe("manutenção de contas Asaas em homologação", () => {
     db.exec(`
       UPDATE users SET email_verified_at=CURRENT_TIMESTAMP;
       UPDATE subscriptions SET period_ends_at=datetime('now','-4 days');
-      INSERT INTO asaas_subscriptions(organization_id,subscription_id,checkout_id,plan,cycle)
-        VALUES('org','asaas-sub','checkout','pro','monthly');
-      INSERT INTO asaas_payments(payment_id,subscription_id,due_date,amount_cents,paid,paid_through,sync_token)
+      INSERT INTO asaas_billing_subscriptions
+        (organization_id,subscription_id,checkout_id,plan,cycle,current_amount_cents)
+        VALUES('org','asaas-sub','checkout','pro','monthly',21900);
+      INSERT INTO asaas_billing_payments(payment_id,subscription_id,due_date,amount_cents,paid,paid_through,sync_token)
         VALUES('payment','asaas-sub','2026-01-01',21900,1,datetime('now','+20 days'),'sync');
       INSERT INTO users(id,email,name,password_hash,password_salt,email_verified_at)
         VALUES('other-user','other@example.test','Outra','hash','salt',CURRENT_TIMESTAMP);
@@ -177,147 +182,263 @@ describe("manutenção de contas Asaas em homologação", () => {
   })
 })
 
-describe("checkout público", () => {
-  it("cobra o valor atualizado do Scale no checkout mensal", async () => {
+describe("reserva de checkout público Asaas", () => {
+  const token = "asaas_08b8c881-4e99-4dad-8d1d-95074624bbdf"
+  const sandboxEnv = (env: Env) => ({
+    ...env,
+    ASAAS_ENVIRONMENT: "sandbox",
+    ASAAS_API_KEY: "test-key",
+    ASAAS_ACCOUNT_CHECKOUT_ENABLED: "true",
+    ASAAS_PUBLIC_CHECKOUT_ENABLED: "true",
+  })
+
+  it("reserva antes da chamada e reutiliza somente o mesmo pedido ainda válido", async () => {
     const { db, env } = setup()
-    const fetchMock = vi.fn(async (_url: string, _options: RequestInit) => Response.json({ url: "https://checkout.infinitepay.io/link/test" }))
+    let resolveFetch!: (response: Response) => void
+    const fetchMock = vi.fn((_url: string, _options: RequestInit) =>
+      new Promise<Response>((resolve) => { resolveFetch = resolve }))
     vi.stubGlobal("fetch", fetchMock)
-    await createPublicCheckout(env, "scale")
-    expect(db.prepare("SELECT amount_cents FROM public_checkout_orders").get()).toEqual({ amount_cents: 35900 })
-    expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body)).items[0].price).toBe(35900)
+    const enabled = sandboxEnv(env)
+    const first = createPublicAsaasCheckout(enabled, token, "pro", "monthly")
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledOnce())
+    await expect(createPublicAsaasCheckout(enabled, token, "pro", "monthly")).rejects.toThrow("andamento")
+    resolveFetch(Response.json({ id: "checkout-1", link: "https://sandbox.asaas.com/checkoutSession/show/checkout-1" }))
+    expect(await first).toEqual({
+      checkoutUrl: "https://sandbox.asaas.com/checkoutSession/show/checkout-1",
+      reference: db.prepare("SELECT reference FROM asaas_public_checkouts").get().reference,
+    })
+    expect(await createPublicAsaasCheckout(enabled, token, "pro", "monthly")).toEqual(await first)
+    await expect(createPublicAsaasCheckout(enabled, token, "scale", "monthly")).rejects.toThrow("outro plano")
+    expect(fetchMock).toHaveBeenCalledOnce()
+
+    const row = db.prepare("SELECT token_hash,reference,status,amount_cents FROM asaas_public_checkouts").get()
+    expect(row).toMatchObject({ token_hash: await sha256(token), status: "ready", amount_cents: 21900 })
+    expect(JSON.stringify(row)).not.toContain(token)
+    const options = fetchMock.mock.calls[0]?.[1] as RequestInit
+    expect(String(options.body)).not.toContain(token)
+    db.exec("UPDATE asaas_public_checkouts SET created_at=datetime('now','-61 minutes')")
+    await expect(createPublicAsaasCheckout(enabled, token, "pro", "monthly")).rejects.toThrow("revisão")
+    expect(fetchMock).toHaveBeenCalledOnce()
     db.close()
   })
 
-  it("cria um pedido pendente e usa o link de checkout retornado pela InfinitePay", async () => {
+  it("bloqueia resultado incerto e permite produção somente com flags habilitadas", async () => {
     const { db, env } = setup()
-
-    vi.stubGlobal(
-      "fetch",
-
-      vi.fn(async () =>
-        Response.json({ url: "https://checkout.infinitepay.io/link/test" }),
-      ),
+    const fetchMock = vi.fn().mockRejectedValue(new Error("network"))
+    vi.stubGlobal("fetch", fetchMock)
+    vi.spyOn(console, "error").mockImplementation(() => {})
+    const enabled = sandboxEnv(env)
+    await expect(createPublicAsaasCheckout(enabled, token, "pro", "annual")).rejects.toThrow("verificado")
+    expect(db.prepare("SELECT status,amount_cents FROM asaas_public_checkouts").get())
+      .toEqual({ status: "uncertain", amount_cents: 219000 })
+    await expect(createPublicAsaasCheckout(enabled, token, "pro", "annual")).rejects.toThrow("revisão")
+    fetchMock.mockResolvedValueOnce(Response.json({
+      id: "production-checkout",
+      link: "https://asaas.com/checkoutSession/show/production-checkout",
+    }))
+    const production = await createPublicAsaasCheckout(
+      { ...enabled, ASAAS_ENVIRONMENT: "production" },
+      "asaas_1f52ba39-6a9c-4ab9-a593-6d3a56a86a38",
+      "pro",
+      "monthly",
     )
-
-    const checkout = await createPublicCheckout(env, "essencial", "monthly")
-
-    expect(checkout?.checkoutUrl).toBe(
-      "https://checkout.infinitepay.io/link/test",
-    )
-
-    expect(await publicCheckoutStatus(env, checkout!.orderNsu)).toEqual({
-      status: "pending",
-
-      plan: "essencial",
-    })
-
-    expect(
-      db
-        .prepare("SELECT amount_cents,period_days FROM public_checkout_orders")
-        .get(),
-    ).toEqual({ amount_cents: 11900, period_days: 30 })
-
+    expect(production.checkoutUrl).toContain("https://asaas.com/")
+    expect(String(fetchMock.mock.calls[1]?.[0])).toBe("https://api.asaas.com/v3/checkouts")
+    await expect(createPublicAsaasCheckout(
+      { ...enabled, ASAAS_PUBLIC_CHECKOUT_ENABLED: "false" },
+      "asaas_4a41cb63-958f-4f4e-a732-69064690c69e",
+      "pro",
+      "monthly",
+    )).rejects.toThrow("disponível")
+    expect(fetchMock).toHaveBeenCalledTimes(2)
     db.close()
   })
 
-  it("confirma somente pagamentos verificados no valor esperado", async () => {
+  it("preserva a conciliação quando ela conclui antes da resposta de criação", async () => {
     const { db, env } = setup()
-
-    vi.stubGlobal(
-      "fetch",
-
-      vi
-        .fn()
-
-        .mockResolvedValueOnce(
-          Response.json({ url: "https://checkout.infinitepay.io/link/test" }),
-        )
-
-        .mockResolvedValueOnce(
-          Response.json({ paid: true, paid_amount: 11899 }),
-        )
-
-        .mockResolvedValueOnce(
-          Response.json({ paid: true, paid_amount: 11900 }),
-        ),
-    )
-
-    const checkout = await createPublicCheckout(env, "essencial")
-
-    await expect(
-      confirmPublicCheckout(env, { orderNsu: checkout!.orderNsu }),
-    ).resolves.toBe("ignored")
-
-    expect(await publicCheckoutStatus(env, checkout!.orderNsu)).toMatchObject({
-      status: "pending",
-    })
-
-    await expect(
-      confirmPublicCheckout(env, { orderNsu: checkout!.orderNsu }),
-    ).resolves.toBe("activated")
-
-    expect(await publicCheckoutStatus(env, checkout!.orderNsu)).toMatchObject({
-      status: "paid",
-    })
-
+    let resolveFetch!: (response: Response) => void
+    const fetchMock = vi.fn(() => new Promise<Response>((resolve) => { resolveFetch = resolve }))
+    vi.stubGlobal("fetch", fetchMock)
+    const creating = createPublicAsaasCheckout(sandboxEnv(env), token, "pro", "monthly")
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledOnce())
+    db.exec("UPDATE asaas_public_checkouts SET status='completed',checkout_id='checkout-1'")
+    resolveFetch(Response.json({ id: "checkout-1", link: "https://sandbox.asaas.com/checkoutSession/show/checkout-1" }))
+    expect(await creating).toMatchObject({ checkoutUrl: "https://sandbox.asaas.com/checkoutSession/show/checkout-1" })
+    expect(db.prepare("SELECT status FROM asaas_public_checkouts").get()).toEqual({ status: "completed" })
     db.close()
   })
 
-  it("vincula o plano à empresa de forma idempotente", async () => {
+  it("não tenta novamente após rejeição definitiva e recusa identificadores inválidos", async () => {
     const { db, env } = setup()
+    const fetchMock = vi.fn().mockResolvedValue(new Response("{}", { status: 400 }))
+    vi.stubGlobal("fetch", fetchMock)
+    vi.spyOn(console, "error").mockImplementation(() => {})
+    const enabled = sandboxEnv(env)
+    await expect(createPublicAsaasCheckout(enabled, "invalid", "pro", "monthly")).rejects.toThrow("inválido")
+    await expect(createPublicAsaasCheckout(enabled, token, "pro", "monthly")).rejects.toThrow("criar")
+    expect(db.prepare("SELECT status FROM asaas_public_checkouts").get()).toEqual({ status: "failed" })
+    await expect(createPublicAsaasCheckout(enabled, token, "pro", "monthly")).rejects.toThrow("revisão")
+    expect(fetchMock).toHaveBeenCalledOnce()
+    db.close()
+  })
 
+  it("vincula pagamento confirmado uma única vez e preserva a proteção contra estorno", async () => {
+    const { db, env } = setup()
+    const enabled = sandboxEnv(env)
     db.prepare(
-      `INSERT INTO public_checkout_orders(order_nsu,plan,amount_cents,period_days,status)
-       VALUES('public_test','pro',14900,30,'paid'),
-             ('public_without_subscription','scale',24900,365,'paid')`,
-    ).run()
+      `INSERT INTO asaas_public_checkouts(token_hash,reference,plan,cycle,amount_cents,first_due_date,status,checkout_id)
+       VALUES(?,'ref','pro','monthly',21900,date('now'),'completed','checkout')`,
+    ).run(await sha256(token))
+    db.exec(`
+      INSERT INTO asaas_public_subscriptions(reference,subscription_id,checkout_id) VALUES('ref','asaas-sub','checkout');
+      INSERT INTO asaas_public_payments(payment_id,subscription_id,due_date,amount_cents,paid,paid_through,sync_token)
+        VALUES('payment','asaas-sub',date('now'),21900,1,datetime('now','+1 month'),'sync');
+      INSERT INTO subscriptions(id,organization_id,status,plan,period_ends_at)
+        VALUES('other-sub','other','expired','starter',datetime('now','-1 day'));
+    `)
+    expect(await claimPublicAsaasCheckout(enabled, token, "org")).toBe(false)
+    db.exec(`
+      UPDATE subscriptions SET period_ends_at=datetime('now','-1 second') WHERE organization_id='org';
+      INSERT INTO asaas_events(id,event,subscription_id,payment_id)
+        VALUES('refund','PAYMENT_REFUND_IN_PROGRESS','asaas-sub','payment');
+    `)
+    expect(await claimPublicAsaasCheckout(enabled, token, "org")).toBe(false)
+    db.exec(`
+      UPDATE asaas_events SET status='processed' WHERE id='refund';
+      INSERT INTO asaas_reconcile_locks(subscription_id,owner,locked_until)
+        VALUES('asaas-sub','worker',datetime('now','+1 minute'));
+    `)
+    expect(await claimPublicAsaasCheckout(enabled, token, "org")).toBe(false)
+    db.exec("DELETE FROM asaas_reconcile_locks")
+    const [claimed, duplicate] = await Promise.all([
+      claimPublicAsaasCheckout(enabled, token, "org"),
+      claimPublicAsaasCheckout(enabled, token, "other"),
+    ])
+    expect([claimed, duplicate]).toEqual([true, false])
+    expect(await claimPublicAsaasCheckout(enabled, token, "org")).toBe(true)
+    expect(db.prepare("SELECT organization_id,subscription_id FROM asaas_billing_subscriptions").all())
+      .toEqual([{ organization_id: "org", subscription_id: "asaas-sub" }])
+    expect(db.prepare("SELECT paid FROM asaas_billing_payments").get()).toEqual({ paid: 1 })
+    expect(db.prepare("SELECT COUNT(*) count FROM asaas_public_payments").get()).toEqual({ count: 0 })
+    expect(await subscriptionFor(enabled, "org")).toMatchObject({ status: "active", plan: "pro" })
+    db.exec("INSERT INTO asaas_events(id,event,subscription_id,payment_id) VALUES('later-refund','PAYMENT_REFUNDED','asaas-sub','payment')")
+    expect((await subscriptionFor(enabled, "org")).status).toBe("expired")
+    db.close()
+  })
 
-    await expect(claimPublicCheckout(env, "public_test", "org")).resolves.toBe(
-      true,
-    )
+  it("desfaz o vínculo inteiro se houver conflito de pagamento entre contas", async () => {
+    const { db, env } = setup()
+    db.prepare(
+      `INSERT INTO asaas_public_checkouts(token_hash,reference,plan,cycle,amount_cents,first_due_date,status,checkout_id)
+       VALUES(?,'ref','pro','monthly',21900,date('now'),'completed','checkout')`,
+    ).run(await sha256(token))
+    db.exec(`
+      UPDATE subscriptions SET period_ends_at=datetime('now','-1 second') WHERE organization_id='org';
+      INSERT INTO asaas_public_subscriptions(reference,subscription_id,checkout_id) VALUES('ref','public-sub','checkout');
+      INSERT INTO asaas_public_payments(payment_id,subscription_id,due_date,amount_cents,paid,paid_through,sync_token)
+        VALUES('same-payment','public-sub',date('now'),21900,1,datetime('now','+1 month'),'sync');
+      INSERT INTO asaas_billing_subscriptions
+        (organization_id,subscription_id,checkout_id,plan,cycle,current_amount_cents)
+        VALUES('other','other-sub','other-checkout','pro','monthly',21900);
+      INSERT INTO asaas_billing_payments(payment_id,subscription_id,due_date,amount_cents,paid,paid_through,sync_token)
+        VALUES('same-payment','other-sub',date('now'),21900,1,datetime('now','+1 month'),'other-sync');
+    `)
+    await expect(claimPublicAsaasCheckout(sandboxEnv(env), token, "org")).resolves.toBe(false)
+    expect(db.prepare("SELECT claimed_organization_id FROM asaas_public_checkouts").get())
+      .toEqual({ claimed_organization_id: null })
+    expect(db.prepare("SELECT COUNT(*) count FROM asaas_checkout_attempts WHERE organization_id='org'").get())
+      .toEqual({ count: 0 })
+    expect(db.prepare("SELECT COUNT(*) count FROM asaas_public_payments").get()).toEqual({ count: 1 })
+    db.close()
+  })
 
-    await expect(claimPublicCheckout(env, "public_test", "org")).resolves.toBe(
-      true,
-    )
+  it("cria a conta somente após pagamento verificado, ativa o plano e torna o claim idempotente", async () => {
+    const { db, env, request } = setup()
+    const token = "asaas_1f52ba39-6a9c-4ab9-a593-6d3a56a86a38"
+    const hash = await sha256(token)
+    db.prepare(
+      `INSERT INTO asaas_public_checkouts(token_hash,reference,plan,cycle,amount_cents,first_due_date,status,checkout_id)
+       VALUES(?,'public-ref','pro','monthly',21900,date('now'),'completed','public-checkout')`,
+    ).run(hash)
+    db.exec(`
+      INSERT INTO asaas_public_subscriptions(reference,subscription_id,checkout_id)
+        VALUES('public-ref','public-sub','public-checkout');
+      INSERT INTO asaas_public_payments(payment_id,subscription_id,due_date,amount_cents,paid,paid_through,sync_token)
+        VALUES('public-payment','public-sub',date('now'),21900,1,datetime('now','+1 month'),'sync');
+    `)
+    expect(await publicAsaasCheckoutStatus(sandboxEnv(env), token)).toEqual({ status: "paid", plan: "pro" })
+    const response = await worker.fetch(request("/api/auth/register", "POST", {
+      company: "Empresa Sandbox",
+      name: "Teste Integração",
+      email: "asaas-signup@example.test",
+      password: "senha-ficticia-com-12",
+      asaas_order_token: token,
+    }), {
+      ...sandboxEnv(env),
+      RESEND_API_KEY: undefined,
+      EMAIL_FROM: undefined,
+    }, {} as ExecutionContext)
+    expect(response.status).toBe(201)
+    expect(response.headers.get("set-cookie")).toContain("__Host-av_flow_crm_session=")
+    const created = db.prepare(`
+      SELECT o.id organizationId,s.plan,s.status,m.role,u.email
+      FROM organizations o JOIN subscriptions s ON s.organization_id=o.id
+      JOIN organization_members m ON m.organization_id=o.id
+      JOIN users u ON u.id=m.user_id WHERE u.email='asaas-signup@example.test'
+    `).get() as { organizationId: string; plan: string; status: string; role: string; email: string }
+    expect(created).toMatchObject({ plan: "pro", status: "expired", role: "admin", email: "asaas-signup@example.test" })
+    expect(await subscriptionFor(sandboxEnv(env), created.organizationId))
+      .toMatchObject({ status: "active", plan: "pro", features: { catalog: true, whatsapp: true, channels: false } })
+    expect(await publicAsaasCheckoutStatus(sandboxEnv(env), token)).toEqual({ status: "claimed", plan: "pro" })
+    expect(db.prepare("SELECT organization_id,subscription_id FROM asaas_billing_subscriptions").get())
+      .toMatchObject({ organization_id: created.organizationId, subscription_id: "public-sub" })
+    expect(db.prepare("SELECT COUNT(*) count FROM asaas_public_payments").get()).toEqual({ count: 0 })
+    const repeated = await worker.fetch(request("/api/auth/register", "POST", {
+      company: "Outra empresa",
+      name: "Teste duplicado",
+      email: "asaas-duplicate@example.test",
+      password: "senha-ficticia-com-12",
+      asaas_order_token: token,
+    }), {
+      ...sandboxEnv(env),
+      RESEND_API_KEY: undefined,
+      EMAIL_FROM: undefined,
+    }, {} as ExecutionContext)
+    expect(repeated.status).toBe(402)
+    expect(db.prepare("SELECT COUNT(*) count FROM users WHERE email='asaas-duplicate@example.test'").get())
+      .toEqual({ count: 0 })
+    db.close()
+  })
 
-    expect(
-      db
-        .prepare(
-          "SELECT plan,status FROM subscriptions WHERE organization_id='org'",
-        )
-        .get(),
-    )
-
-      .toMatchObject({ plan: "pro", status: "active" })
-
-    expect(
-      db
-        .prepare(
-          "SELECT COUNT(*) count FROM billing_orders WHERE order_nsu='public_test'",
-        )
-        .get(),
-    )
-
-      .toMatchObject({ count: 1 })
-
-    expect(await publicCheckoutStatus(env, "public_test")).toMatchObject({
-      status: "claimed",
-
-      plan: "pro",
-    })
-
-    await expect(
-      claimPublicCheckout(env, "public_without_subscription", "other"),
-    ).resolves.toBe(true)
-
-    expect(
-      db
-        .prepare(
-          "SELECT plan,status FROM subscriptions WHERE organization_id='other'",
-        )
-        .get(),
-    ).toMatchObject({ plan: "scale", status: "active" })
-
+  it("reverte integralmente o claim se o e-mail de cadastro já existir", async () => {
+    const { db, env } = setup()
+    const token = "asaas_8512dc35-9549-4c73-ad80-39de141ef5f6"
+    const hash = await sha256(token)
+    db.prepare(
+      `INSERT INTO asaas_public_checkouts(token_hash,reference,plan,cycle,amount_cents,first_due_date,status,checkout_id)
+       VALUES(?,'ref-duplicate','essencial','monthly',11900,date('now'),'completed','checkout-duplicate')`,
+    ).run(hash)
+    db.exec(`
+      INSERT INTO asaas_public_subscriptions(reference,subscription_id,checkout_id)
+        VALUES('ref-duplicate','sub-duplicate','checkout-duplicate');
+      INSERT INTO asaas_public_payments(payment_id,subscription_id,due_date,amount_cents,paid,paid_through,sync_token)
+        VALUES('pay-duplicate','sub-duplicate',date('now'),11900,1,datetime('now','+1 month'),'sync');
+    `)
+    await expect(registerPublicAsaasCheckout(sandboxEnv(env), {
+      token,
+      organizationId: "new-org",
+      userId: "new-user",
+      company: "Empresa",
+      slug: "empresa-new",
+      name: "Outro usuário",
+      email: "user@example.test",
+      passwordHash: "hash",
+      passwordSalt: "salt",
+    })).rejects.toThrow()
+    expect(db.prepare("SELECT claimed_organization_id FROM asaas_public_checkouts WHERE token_hash=?")
+      .get(hash)).toEqual({ claimed_organization_id: null })
+    expect(db.prepare("SELECT COUNT(*) count FROM organizations WHERE id='new-org'").get())
+      .toEqual({ count: 0 })
     db.close()
   })
 })
@@ -341,86 +462,6 @@ describe("cadastro após pagamento", () => {
     db.close()
   })
 
-  it("bloqueia cadastros não pagos e cria uma empresa com o plano já ativado após pagamento", async () => {
-    const { db, env, request } = setup()
-
-    delete env.RESEND_API_KEY
-
-    delete env.EMAIL_FROM
-
-    const ctx = { waitUntil() {} } as ExecutionContext
-
-    const body = {
-      company: "Nova Empresa",
-
-      name: "Nova Pessoa",
-
-      email: "nova@example.test",
-
-      password: "senha-com-mais-de-12",
-
-      order_nsu: "public_not_paid",
-    }
-
-    const blocked = await worker.fetch(
-      request("/api/auth/register", "POST", body),
-      env,
-      ctx,
-    )
-
-    expect(blocked.status).toBe(402)
-
-    expect(db.prepare("SELECT COUNT(*) count FROM users").get()).toMatchObject({
-      count: 1,
-    })
-
-    db.prepare(
-      `INSERT INTO public_checkout_orders(order_nsu,plan,amount_cents,period_days,status)
-       VALUES('public_paid','scale',24900,30,'paid')`,
-    ).run()
-
-    const registered = await worker.fetch(
-      request("/api/auth/register", "POST", {
-        ...body,
-        order_nsu: "public_paid",
-      }),
-
-      env,
-
-      ctx,
-    )
-
-    expect(registered.status).toBe(201)
-
-    expect(
-      db
-        .prepare(
-          "SELECT subscriptions.plan,subscriptions.status FROM subscriptions JOIN organizations ON organizations.id=subscriptions.organization_id WHERE organizations.slug LIKE 'nova-empresa-%'",
-        )
-        .get(),
-    )
-
-      .toMatchObject({ plan: "scale", status: "active" })
-
-    const reused = await worker.fetch(
-      request("/api/auth/register", "POST", {
-        ...body,
-        order_nsu: "public_paid",
-      }),
-
-      env,
-
-      ctx,
-    )
-
-    expect(reused.status).toBe(409)
-
-    expect(db.prepare("SELECT COUNT(*) count FROM users").get()).toMatchObject({
-      count: 2,
-    })
-
-    db.close()
-  })
 })
 
 describe("checkout Asaas por conta em homologação", () => {
@@ -469,14 +510,14 @@ describe("checkout Asaas por conta em homologação", () => {
     db.prepare("INSERT INTO sessions(id,user_id,organization_id,token_hash,expires_at) VALUES('session','user','org',?,datetime('now','+1 day'))").run(await sha256(token))
     const fetchMock = vi.fn()
     vi.stubGlobal("fetch", fetchMock)
-    const badEnv = { ...env, ASAAS_ENVIRONMENT: "production", ASAAS_API_KEY: "test-key", ASAAS_ACCOUNT_CHECKOUT_ENABLED: "true" }
+    const badEnv = { ...env, ASAAS_ENVIRONMENT: "production", ASAAS_ACCOUNT_CHECKOUT_ENABLED: "true" }
     const call = (path: string, method: string) => worker.fetch(new Request(`https://avflowcrm.com.br${path}`, {
       method,
       headers: { cookie: `__Host-av_flow_crm_session=${token}`, "content-type": "application/json" },
       ...(method === "POST" ? { body: JSON.stringify({ planId: "pro", cycle: "monthly" }) } : {}),
     }), badEnv, { waitUntil() {} } as ExecutionContext)
     expect(await (await call("/api/billing/plans", "GET")).json()).toMatchObject({ available: [], dynamic: false })
-    expect((await call("/api/billing/checkout", "POST")).status).toBe(503)
+    expect((await call("/api/billing/checkout", "POST")).status).toBe(409)
     expect(fetchMock).not.toHaveBeenCalled()
     db.close()
   })

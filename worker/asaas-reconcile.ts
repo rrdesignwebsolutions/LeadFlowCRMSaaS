@@ -1,4 +1,4 @@
-import { getAsaasPayment, getAsaasSubscription } from "./asaas"
+import { getAsaasPayment, getAsaasSubscription, isAsaasConfigured } from "./asaas"
 import type { Env } from "./index"
 
 const PAYMENT_EVENTS = [
@@ -7,6 +7,12 @@ const PAYMENT_EVENTS = [
   "PAYMENT_PARTIALLY_REFUNDED", "PAYMENT_REFUND_IN_PROGRESS", "PAYMENT_REFUND_DENIED",
   "PAYMENT_CHARGEBACK_REQUESTED", "PAYMENT_CHARGEBACK_DISPUTE",
   "PAYMENT_AWAITING_CHARGEBACK_REVERSAL", "PAYMENT_RECEIVED_IN_CASH_UNDONE",
+  "PAYMENT_REFUND_DENIED",
+]
+const SUBSCRIPTION_EVENTS = [
+  "SUBSCRIPTION_UPDATED",
+  "SUBSCRIPTION_INACTIVATED",
+  "SUBSCRIPTION_DELETED",
 ]
 
 type PendingEvent = {
@@ -24,18 +30,18 @@ type Attempt = {
 }
 
 export async function processPendingAsaasEvents(env: Env): Promise<void> {
-  if (env.ASAAS_ENVIRONMENT !== "sandbox" || !env.ASAAS_API_KEY)
+  if (!isAsaasConfigured(env))
     throw new Error("Conciliação Asaas indisponível.")
 
   const pending = await env.DB.prepare(
     `SELECT id FROM asaas_events
      WHERE status='pending' AND (
-       event IN ('CHECKOUT_CREATED','SUBSCRIPTION_CREATED')
+       event IN ('CHECKOUT_CREATED','CHECKOUT_PAID','SUBSCRIPTION_CREATED',${SUBSCRIPTION_EVENTS.map(() => "?").join(",")})
        OR event IN (${PAYMENT_EVENTS.map(() => "?").join(",")})
      )
        AND next_attempt_at<=CURRENT_TIMESTAMP
      ORDER BY next_attempt_at,received_at,id LIMIT 25`,
-  ).bind(...PAYMENT_EVENTS).all<{ id: string }>()
+  ).bind(...SUBSCRIPTION_EVENTS, ...PAYMENT_EVENTS).all<{ id: string }>()
 
   for (const { id } of pending.results) {
     const claimed = await env.DB.prepare(
@@ -70,29 +76,64 @@ async function linkAsaasSubscription(env: Env, subscriptionId: string): Promise<
     `SELECT id,amount_cents amount,cycle FROM asaas_checkout_attempts
      WHERE checkout_id=? AND status IN ('creating','ready','uncertain','completed')`,
   ).bind(checkoutId).first<Attempt>()
-  if (!attempt || subscription.cycle !== (attempt.cycle === "annual" ? "YEARLY" : "MONTHLY") ||
+  if (!attempt) {
+    const publicAttempt = await env.DB.prepare(
+      `SELECT reference id,amount_cents amount,cycle FROM asaas_public_checkouts
+       WHERE checkout_id=? AND status IN ('creating','ready','uncertain','completed')`,
+    ).bind(checkoutId).first<Attempt>()
+    if (!publicAttempt || subscription.cycle !== (publicAttempt.cycle === "annual" ? "YEARLY" : "MONTHLY") ||
+        Math.abs(subscription.value * 100 - publicAttempt.amount) > 0.000001)
+      return null
+    await env.DB.batch([
+      env.DB.prepare(
+        `INSERT INTO asaas_public_subscriptions(reference,subscription_id,checkout_id)
+         SELECT reference,?,checkout_id FROM asaas_public_checkouts
+         WHERE reference=? AND checkout_id=? AND amount_cents=? AND cycle=?
+           AND status IN ('creating','ready','uncertain','completed')
+           AND NOT EXISTS (SELECT 1 FROM asaas_billing_subscriptions WHERE subscription_id=? OR checkout_id=?)
+         ON CONFLICT DO NOTHING`,
+      ).bind(subscriptionId, publicAttempt.id, checkoutId, publicAttempt.amount, publicAttempt.cycle, subscriptionId, checkoutId),
+      env.DB.prepare(
+        `UPDATE asaas_public_checkouts SET status='completed',updated_at=CURRENT_TIMESTAMP
+         WHERE reference=? AND checkout_id=? AND EXISTS (
+           SELECT 1 FROM asaas_public_subscriptions
+           WHERE reference=asaas_public_checkouts.reference AND checkout_id=? AND subscription_id=?
+         )`,
+      ).bind(publicAttempt.id, checkoutId, checkoutId, subscriptionId),
+    ])
+    const publicLinked = await env.DB.prepare(
+      `SELECT 1 linked FROM asaas_public_subscriptions s JOIN asaas_public_checkouts a
+         ON a.reference=s.reference AND a.checkout_id=s.checkout_id
+       WHERE s.subscription_id=? AND s.checkout_id=? AND a.reference=? AND a.status='completed'`,
+    ).bind(subscriptionId, checkoutId, publicAttempt.id).first<{ linked: number }>()
+    return publicLinked ? checkoutId : null
+  }
+  if (subscription.cycle !== (attempt.cycle === "annual" ? "YEARLY" : "MONTHLY") ||
       Math.abs(subscription.value * 100 - attempt.amount) > 0.000001)
     return null
 
   await env.DB.batch([
     env.DB.prepare(
-      `INSERT INTO asaas_subscriptions(organization_id,subscription_id,checkout_id,plan,cycle)
-       SELECT organization_id,?,checkout_id,plan,cycle FROM asaas_checkout_attempts
+      `INSERT INTO asaas_billing_subscriptions(organization_id,subscription_id,checkout_id,plan,cycle,current_amount_cents)
+       SELECT organization_id,?,checkout_id,plan,cycle,amount_cents FROM asaas_checkout_attempts
        WHERE id=? AND checkout_id=? AND amount_cents=? AND cycle=?
          AND status IN ('creating','ready','uncertain','completed')
+         AND NOT EXISTS (SELECT 1 FROM asaas_public_subscriptions WHERE subscription_id=? OR checkout_id=?)
+         AND NOT EXISTS (SELECT 1 FROM asaas_billing_subscriptions
+           WHERE organization_id=asaas_checkout_attempts.organization_id AND status='ACTIVE')
        ON CONFLICT DO NOTHING`,
-    ).bind(subscriptionId, attempt.id, checkoutId, attempt.amount, attempt.cycle),
+    ).bind(subscriptionId, attempt.id, checkoutId, attempt.amount, attempt.cycle, subscriptionId, checkoutId),
     env.DB.prepare(
       `UPDATE asaas_checkout_attempts SET status='completed',updated_at=CURRENT_TIMESTAMP
        WHERE id=? AND checkout_id=? AND EXISTS (
-         SELECT 1 FROM asaas_subscriptions
+         SELECT 1 FROM asaas_billing_subscriptions
          WHERE organization_id=asaas_checkout_attempts.organization_id
            AND checkout_id=? AND subscription_id=?
        )`,
     ).bind(attempt.id, checkoutId, checkoutId, subscriptionId),
   ])
   const linked = await env.DB.prepare(
-    `SELECT 1 linked FROM asaas_subscriptions s JOIN asaas_checkout_attempts a
+    `SELECT 1 linked FROM asaas_billing_subscriptions s JOIN asaas_checkout_attempts a
        ON a.organization_id=s.organization_id AND a.checkout_id=s.checkout_id
      WHERE s.subscription_id=? AND s.checkout_id=? AND a.id=? AND a.status='completed'`,
   ).bind(subscriptionId, checkoutId, attempt.id).first<{ linked: number }>()
@@ -100,7 +141,7 @@ async function linkAsaasSubscription(env: Env, subscriptionId: string): Promise<
 }
 
 export async function reconcileAsaasEvent(env: Env, eventId: string): Promise<boolean> {
-  if (env.ASAAS_ENVIRONMENT !== "sandbox" || !env.ASAAS_API_KEY)
+  if (!isAsaasConfigured(env))
     throw new Error("Conciliação Asaas indisponível.")
 
   const event = await env.DB.prepare(
@@ -110,35 +151,101 @@ export async function reconcileAsaasEvent(env: Env, eventId: string): Promise<bo
   ).bind(eventId).first<PendingEvent>()
   if (!event) return false
 
-  if (event.event === "CHECKOUT_CREATED" && event.checkoutId && event.checkoutReference) {
-    await env.DB.batch([
-      env.DB.prepare(
+  if ((event.event === "CHECKOUT_CREATED" || event.event === "CHECKOUT_PAID") && event.checkoutId) {
+    if (event.checkoutReference) {
+      await env.DB.batch([
+        env.DB.prepare(
         `UPDATE asaas_checkout_attempts SET checkout_id=?,updated_at=CURRENT_TIMESTAMP
          WHERE id=? AND status IN ('creating','uncertain')
-           AND (checkout_id IS NULL OR checkout_id=?)`,
-      ).bind(event.checkoutId, event.checkoutReference, event.checkoutId),
-      env.DB.prepare(
+           AND (checkout_id IS NULL OR checkout_id=?)
+           AND NOT EXISTS (SELECT 1 FROM asaas_public_checkouts WHERE checkout_id=? OR reference=?)`,
+        ).bind(event.checkoutId, event.checkoutReference, event.checkoutId, event.checkoutId, event.checkoutReference),
+        env.DB.prepare(
+        `UPDATE asaas_public_checkouts SET checkout_id=?,updated_at=CURRENT_TIMESTAMP
+         WHERE reference=? AND status IN ('creating','uncertain')
+           AND (checkout_id IS NULL OR checkout_id=?)
+           AND NOT EXISTS (SELECT 1 FROM asaas_checkout_attempts WHERE checkout_id=? OR id=?)`,
+        ).bind(event.checkoutId, event.checkoutReference, event.checkoutId, event.checkoutId, event.checkoutReference),
+      ])
+    }
+    if (event.checkoutReference) {
+      await env.DB.prepare(
         `UPDATE asaas_events SET status='processed',processed_at=CURRENT_TIMESTAMP
          WHERE id=? AND status='pending' AND EXISTS (
            SELECT 1 FROM asaas_checkout_attempts WHERE id=? AND checkout_id=?
+           UNION ALL
+           SELECT 1 FROM asaas_public_checkouts WHERE reference=? AND checkout_id=?
          )`,
-      ).bind(eventId, event.checkoutReference, event.checkoutId),
-    ])
+      ).bind(eventId, event.checkoutReference, event.checkoutId,
+        event.checkoutReference, event.checkoutId).run()
+    } else {
+      await env.DB.prepare(
+        `UPDATE asaas_events SET status='processed',processed_at=CURRENT_TIMESTAMP
+         WHERE id=? AND status='pending' AND (
+           EXISTS (SELECT 1 FROM asaas_checkout_attempts WHERE checkout_id=?)
+           OR EXISTS (SELECT 1 FROM asaas_public_checkouts WHERE checkout_id=?)
+         )`,
+      ).bind(eventId, event.checkoutId, event.checkoutId).run()
+    }
   } else if (event.event === "SUBSCRIPTION_CREATED" && event.subscriptionId) {
     const checkoutId = await linkAsaasSubscription(env, event.subscriptionId)
     if (!checkoutId) return false
     await env.DB.prepare(
       `UPDATE asaas_events SET status='processed',processed_at=CURRENT_TIMESTAMP
        WHERE id=? AND status='pending' AND EXISTS (
-         SELECT 1 FROM asaas_subscriptions WHERE checkout_id=? AND subscription_id=?
+         SELECT 1 FROM asaas_billing_subscriptions WHERE checkout_id=? AND subscription_id=?
+         UNION ALL
+         SELECT 1 FROM asaas_public_subscriptions WHERE checkout_id=? AND subscription_id=?
        )`,
-    ).bind(eventId, checkoutId, event.subscriptionId).run()
+    ).bind(eventId, checkoutId, event.subscriptionId, checkoutId, event.subscriptionId).run()
   } else if (PAYMENT_EVENTS.includes(event.event) && event.subscriptionId && event.paymentId) {
     const linked = await env.DB.prepare(
-      "SELECT 1 linked FROM asaas_subscriptions WHERE subscription_id=?",
-    ).bind(event.subscriptionId).first<{ linked: number }>()
+      `SELECT 1 linked FROM asaas_billing_subscriptions WHERE subscription_id=?
+       UNION ALL SELECT 1 linked FROM asaas_public_subscriptions WHERE subscription_id=?`,
+    ).bind(event.subscriptionId, event.subscriptionId).first<{ linked: number }>()
     if (!linked && !await linkAsaasSubscription(env, event.subscriptionId)) return false
     return reconcilePayment(env, eventId, event.event, event.subscriptionId, event.paymentId)
+  } else if (SUBSCRIPTION_EVENTS.includes(event.event) && event.subscriptionId) {
+    const linked = await env.DB.prepare(
+      `SELECT 1 linked FROM asaas_billing_subscriptions WHERE subscription_id=?
+       UNION ALL SELECT 1 linked FROM asaas_public_subscriptions WHERE subscription_id=?`,
+    ).bind(event.subscriptionId, event.subscriptionId).first<{ linked: number }>()
+    if (!linked && !await linkAsaasSubscription(env, event.subscriptionId)) return false
+
+    if (event.event === "SUBSCRIPTION_DELETED") {
+      await env.DB.batch([
+        env.DB.prepare(
+          `UPDATE asaas_billing_subscriptions SET status='DELETED',canceled_at=COALESCE(canceled_at,CURRENT_TIMESTAMP)
+           WHERE subscription_id=?`,
+        ).bind(event.subscriptionId),
+        env.DB.prepare(
+          `UPDATE asaas_public_subscriptions SET status='DELETED',canceled_at=COALESCE(canceled_at,CURRENT_TIMESTAMP)
+           WHERE subscription_id=?`,
+        ).bind(event.subscriptionId),
+        env.DB.prepare(
+          `UPDATE asaas_checkout_attempts SET status='canceled',updated_at=CURRENT_TIMESTAMP
+           WHERE checkout_id=(SELECT checkout_id FROM asaas_billing_subscriptions WHERE subscription_id=?)`,
+        ).bind(event.subscriptionId),
+      ])
+    } else {
+      const subscription = await getAsaasSubscription(env, event.subscriptionId)
+      if (subscription.id !== event.subscriptionId ||
+          (subscription.status !== "ACTIVE" && subscription.status !== "INACTIVE"))
+        return false
+      await env.DB.batch([
+        env.DB.prepare(
+          "UPDATE asaas_billing_subscriptions SET status=? WHERE subscription_id=?",
+        ).bind(subscription.status, event.subscriptionId),
+        env.DB.prepare(
+          "UPDATE asaas_public_subscriptions SET status=? WHERE subscription_id=?",
+        ).bind(subscription.status, event.subscriptionId),
+      ])
+    }
+
+    await env.DB.prepare(
+      `UPDATE asaas_events SET status='processed',processed_at=CURRENT_TIMESTAMP
+       WHERE id=? AND status='pending'`,
+    ).bind(eventId).run()
   } else {
     return false
   }
@@ -174,10 +281,23 @@ export async function reconcileAsaasEvent(env: Env, eventId: string): Promise<bo
 
     try {
       const linked = await env.DB.prepare(
-        `SELECT a.amount_cents amount,a.cycle,a.first_due_date firstDueDate FROM asaas_subscriptions s
+        `SELECT COALESCE(s.current_amount_cents,a.amount_cents) amount,a.amount_cents originalAmount,
+           a.cycle,a.first_due_date firstDueDate,'account' ownerType,s.organization_id organizationId
+         FROM asaas_billing_subscriptions s
          JOIN asaas_checkout_attempts a ON a.checkout_id=s.checkout_id
+         WHERE s.subscription_id=? AND a.status='completed'
+         UNION ALL
+         SELECT a.amount_cents amount,a.amount_cents originalAmount,a.cycle,a.first_due_date firstDueDate,'public' ownerType,NULL organizationId
+         FROM asaas_public_subscriptions s JOIN asaas_public_checkouts a ON a.reference=s.reference
          WHERE s.subscription_id=? AND a.status='completed'`,
-      ).bind(subscriptionId).first<{ amount: number; cycle: string; firstDueDate: string }>()
+      ).bind(subscriptionId, subscriptionId).first<{
+        amount: number
+        originalAmount: number
+        cycle: string
+        firstDueDate: string
+        ownerType: "account" | "public"
+        organizationId: string | null
+      }>()
       if (!linked) return false
       const payment = await getAsaasPayment(env, paymentId)
       if (payment.id !== paymentId || payment.subscription !== subscriptionId ||
@@ -187,46 +307,88 @@ export async function reconcileAsaasEvent(env: Env, eventId: string): Promise<bo
         return false
       const original = payment.originalValue === null || payment.originalValue === undefined
         ? payment.value : payment.originalValue
-      if (typeof original !== "number" || !Number.isFinite(original) ||
-          Math.abs(original * 100 - linked.amount) > 0.000001)
+      if (typeof original !== "number" || !Number.isFinite(original))
         return false
+      const originalCents = Math.round(original * 100)
+      let acceptedAmount = originalCents === linked.amount
+      if (!acceptedAmount && linked.ownerType === "account" && linked.organizationId &&
+          typeof payment.dateCreated === "string" && /^\d{4}-\d{2}-\d{2}/.test(payment.dateCreated)) {
+        const earlierGeneratedPayment = await env.DB.prepare(
+          `SELECT 1 valid FROM asaas_plan_changes
+           WHERE organization_id=? AND status='completed' AND from_amount_cents=?
+             AND ?<=created_at LIMIT 1`,
+        ).bind(linked.organizationId, originalCents, payment.dateCreated).first<{ valid: number }>()
+        acceptedAmount = earlierGeneratedPayment !== null
+      }
+      if (!acceptedAmount) return false
       const through = paidThrough(payment.dueDate, linked.firstDueDate, linked.cycle)
       if (!through || payment.dueDate < linked.firstDueDate) return false
 
       const refunds = payment.refunds
       if (refunds !== undefined && refunds !== null && !Array.isArray(refunds)) return false
-      const hasRefund = Array.isArray(refunds) && refunds.some((refund: unknown) =>
-        !refund || typeof refund !== "object" || !("status" in refund) || refund.status !== "CANCELLED")
+      const refundedCents = Array.isArray(refunds) ? refunds.reduce((total: number, refund: unknown) => {
+        if (!refund || typeof refund !== "object" || !("status" in refund) ||
+            !("value" in refund) || refund.status !== "DONE" ||
+            typeof refund.value !== "number" || !Number.isFinite(refund.value))
+          return total
+        return total + Math.round(refund.value * 100)
+      }, 0) : 0
+      const fullyRefunded = payment.status === "REFUNDED" || refundedCents >= originalCents
       const chargeback = payment.chargeback
+      const chargebackStatus = chargeback && typeof chargeback === "object" &&
+        "status" in chargeback && typeof chargeback.status === "string"
+        ? chargeback.status : null
       const hasChargeback = chargeback !== null && chargeback !== undefined &&
-        (typeof chargeback !== "object" || !("status" in chargeback) || chargeback.status !== "REVERSED")
-      const isPaid = !payment.deleted && !hasRefund && !hasChargeback &&
+        chargebackStatus !== "REVERSED"
+      const isPaid = !payment.deleted && !fullyRefunded && !hasChargeback &&
         (payment.status === "CONFIRMED" || payment.status === "RECEIVED")
       if ((eventType === "PAYMENT_CONFIRMED" || eventType === "PAYMENT_RECEIVED") &&
           ["PENDING", "AWAITING_RISK_ANALYSIS"].includes(payment.status))
         return false
-      if ((eventType === "PAYMENT_REFUNDED" || eventType === "PAYMENT_PARTIALLY_REFUNDED" ||
-           eventType === "PAYMENT_REFUND_IN_PROGRESS" || eventType === "PAYMENT_CHARGEBACK_REQUESTED" ||
-           eventType === "PAYMENT_CHARGEBACK_DISPUTE" || eventType === "PAYMENT_AWAITING_CHARGEBACK_REVERSAL" ||
-           eventType === "PAYMENT_DELETED") && isPaid)
+      if (((eventType === "PAYMENT_REFUNDED" && !fullyRefunded) ||
+           eventType === "PAYMENT_CHARGEBACK_REQUESTED" ||
+           eventType === "PAYMENT_CHARGEBACK_DISPUTE" ||
+           eventType === "PAYMENT_DELETED" || eventType === "PAYMENT_RECEIVED_IN_CASH_UNDONE") && isPaid)
         return false
 
+      const paymentsTable = linked.ownerType === "public" ? "asaas_public_payments" : "asaas_billing_payments"
       await env.DB.batch([
         env.DB.prepare(
-          `INSERT INTO asaas_payments(payment_id,subscription_id,due_date,amount_cents,paid,paid_through,sync_token)
-           SELECT ?,?,?,?,?,?,? WHERE EXISTS (
+          `INSERT INTO ${paymentsTable}
+             (payment_id,subscription_id,due_date,amount_cents,paid,paid_through,provider_status,chargeback_status,sync_token)
+           SELECT ?,?,?,?,?,?,?,?,? WHERE EXISTS (
              SELECT 1 FROM asaas_reconcile_locks WHERE subscription_id=? AND owner=? AND locked_until>CURRENT_TIMESTAMP
            )
            ON CONFLICT(payment_id) DO UPDATE SET due_date=excluded.due_date,amount_cents=excluded.amount_cents,
-             paid=excluded.paid,paid_through=excluded.paid_through,sync_token=excluded.sync_token,updated_at=CURRENT_TIMESTAMP
-           WHERE asaas_payments.subscription_id=excluded.subscription_id`,
-        ).bind(paymentId, subscriptionId, payment.dueDate, linked.amount, isPaid ? 1 : 0, through, owner, subscriptionId, owner),
+             paid=excluded.paid,paid_through=excluded.paid_through,provider_status=excluded.provider_status,
+             chargeback_status=excluded.chargeback_status,sync_token=excluded.sync_token,updated_at=CURRENT_TIMESTAMP
+           WHERE ${paymentsTable}.subscription_id=excluded.subscription_id`,
+        ).bind(paymentId, subscriptionId, payment.dueDate, originalCents, isPaid ? 1 : 0, through,
+          payment.status, chargebackStatus, owner, subscriptionId, owner),
         env.DB.prepare(
           `UPDATE asaas_events SET status='processed',processed_at=CURRENT_TIMESTAMP
            WHERE id=? AND status='pending' AND EXISTS (
-             SELECT 1 FROM asaas_payments WHERE payment_id=? AND subscription_id=? AND sync_token=?
+             SELECT 1 FROM ${paymentsTable} WHERE payment_id=? AND subscription_id=? AND sync_token=?
            )`,
         ).bind(eventId, paymentId, subscriptionId, owner),
+        ...(linked.ownerType === "account" && fullyRefunded
+          ? [env.DB.prepare(
+            `UPDATE asaas_refund_attempts SET status='completed',updated_at=CURRENT_TIMESTAMP
+             WHERE payment_id=? AND status IN ('creating','uncertain','requested')`,
+          ).bind(paymentId)]
+          : []),
+        ...(linked.ownerType === "account" && eventType === "PAYMENT_REFUND_DENIED"
+          ? [env.DB.prepare(
+            `UPDATE asaas_refund_attempts SET status='failed',updated_at=CURRENT_TIMESTAMP
+             WHERE payment_id=? AND status IN ('creating','uncertain','requested')`,
+          ).bind(paymentId)]
+          : []),
+        ...(linked.ownerType === "account" && eventType === "PAYMENT_REFUND_IN_PROGRESS"
+          ? [env.DB.prepare(
+            `UPDATE asaas_refund_attempts SET status='requested',updated_at=CURRENT_TIMESTAMP
+             WHERE payment_id=? AND status IN ('creating','uncertain')`,
+          ).bind(paymentId)]
+          : []),
       ])
       const processed = await env.DB.prepare(
         "SELECT 1 processed FROM asaas_events WHERE id=? AND status='processed'",

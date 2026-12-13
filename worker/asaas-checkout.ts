@@ -1,5 +1,5 @@
 import { ANNUAL_MONTHS_CHARGED, PLAN_PRICES, type Cycle } from "./billing"
-import { ASAAS_CHECKOUT_MINUTES, AsaasRequestError, createAsaasCheckout } from "./asaas"
+import { ASAAS_CHECKOUT_MINUTES, AsaasRequestError, createAsaasCheckout, isAsaasConfigured } from "./asaas"
 import type { Env } from "./index"
 
 export class CheckoutUnavailable extends Error {}
@@ -19,7 +19,7 @@ export async function createAccountAsaasCheckout(
   plan: string,
   cycle: Cycle,
 ): Promise<{ checkoutUrl: string }> {
-  if (env.ASAAS_ENVIRONMENT !== "sandbox" || !env.ASAAS_API_KEY)
+  if (!isAsaasConfigured(env) || env.ASAAS_ACCOUNT_CHECKOUT_ENABLED !== "true")
     throw new CheckoutUnavailable("O pagamento Asaas ainda não está disponível.")
   if (!Object.prototype.hasOwnProperty.call(PLAN_PRICES, plan) ||
       !["monthly", "annual"].includes(cycle))
@@ -27,12 +27,30 @@ export async function createAccountAsaasCheckout(
 
   const subscription = await env.DB.prepare(
     `SELECT status,COALESCE(period_ends_at>CURRENT_TIMESTAMP,0) valid,
-       CASE WHEN status='trialing' AND period_ends_at>CURRENT_TIMESTAMP
+       EXISTS(SELECT 1 FROM asaas_billing_subscriptions a
+         WHERE a.organization_id=subscriptions.organization_id AND a.status='DELETED') canceledAsaas,
+       CASE
+         WHEN EXISTS(SELECT 1 FROM asaas_billing_subscriptions a
+           WHERE a.organization_id=subscriptions.organization_id AND a.status='DELETED')
+         THEN date(MAX(COALESCE(
+           (SELECT MAX(p.paid_through) FROM asaas_billing_payments p
+            JOIN asaas_billing_subscriptions a ON a.subscription_id=p.subscription_id
+            WHERE a.organization_id=subscriptions.organization_id AND p.paid=1),
+           period_ends_at,CURRENT_TIMESTAMP
+         ),CURRENT_TIMESTAMP),'-3 hours','+1 day')
+         WHEN status='trialing' AND period_ends_at>CURRENT_TIMESTAMP
          THEN date(period_ends_at,'-3 hours','+1 day')
-         ELSE date('now','-3 hours') END firstDueDate
+         ELSE date('now','-3 hours')
+       END firstDueDate
      FROM subscriptions WHERE organization_id=?`,
-  ).bind(organizationId).first<{ status: string; valid: number; firstDueDate: string | null }>()
-  if (!subscription?.firstDueDate || (subscription.status !== "trialing" && subscription.valid === 1))
+  ).bind(organizationId).first<{
+    status: string
+    valid: number
+    canceledAsaas: number
+    firstDueDate: string | null
+  }>()
+  if (!subscription?.firstDueDate ||
+      (subscription.status !== "trialing" && subscription.valid === 1 && !subscription.canceledAsaas))
     throw new CheckoutUnavailable("Esta conta requer revisão antes de criar outra assinatura.")
 
   const attemptId = crypto.randomUUID()
@@ -41,7 +59,8 @@ export async function createAccountAsaasCheckout(
     `INSERT INTO asaas_checkout_attempts
       (id,organization_id,plan,cycle,amount_cents,first_due_date,status)
      SELECT ?,?,?,?,?,?,'creating'
-     WHERE NOT EXISTS (SELECT 1 FROM asaas_subscriptions WHERE organization_id=?)
+      WHERE NOT EXISTS (SELECT 1 FROM asaas_billing_subscriptions
+        WHERE organization_id=? AND status IN ('ACTIVE','INACTIVE'))
      ON CONFLICT DO NOTHING`,
   ).bind(attemptId, organizationId, plan, cycle, amount, subscription.firstDueDate, organizationId).run()
 
@@ -84,8 +103,9 @@ export async function createAccountAsaasCheckout(
 
   const updated = await env.DB.prepare(
     `UPDATE asaas_checkout_attempts SET status='ready',checkout_id=?,checkout_url=?,updated_at=CURRENT_TIMESTAMP
-     WHERE id=? AND status='creating' AND (checkout_id IS NULL OR checkout_id=?)`,
-  ).bind(checkout.id, checkout.url, attemptId, checkout.id).run()
+     WHERE id=? AND status='creating' AND (checkout_id IS NULL OR checkout_id=?)
+       AND NOT EXISTS (SELECT 1 FROM asaas_public_checkouts WHERE checkout_id=?)`,
+  ).bind(checkout.id, checkout.url, attemptId, checkout.id, checkout.id).run()
   if (!updated.meta.changes)
     throw new CheckoutUnavailable("A contratação precisa ser verificada antes de continuar.")
   return { checkoutUrl: checkout.url }

@@ -25,9 +25,8 @@ import { plans, type PlanId } from "./Plans"
 
 import "./sales-page.css"
 
-type PublicOrder = {
+type PublicAsaasOrder = {
   status: "pending" | "paid" | "claimed"
-
   plan: PlanId
 }
 
@@ -90,11 +89,9 @@ const benefits = [
 export default function SalesPage() {
   const params = new URLSearchParams(window.location.search)
 
-  const orderNsu = params.get("order_nsu")
-
-  const transactionNsu = params.get("transaction_nsu")
-
-  const slug = params.get("slug")
+  const asaasReference = params.get("asaas_ref")
+  const asaasOrderToken = params.get("asaas_order") ??
+    (asaasReference ? sessionStorage.getItem(`asaas-order:${asaasReference}`) : null)
 
   const [annual, setAnnual] = useState(false)
 
@@ -102,85 +99,38 @@ export default function SalesPage() {
 
   const [checkoutError, setCheckoutError] = useState("")
 
-  const [order, setOrder] = useState<PublicOrder | null>(null)
+  const [asaasOrder, setAsaasOrder] = useState<PublicAsaasOrder | null>(null)
 
   const [paymentError, setPaymentError] = useState("")
 
-  const [checkingPayment, setCheckingPayment] = useState(false)
+  const asaasCheckRunning = useRef(false)
+  const publicToken = useRef<{ planId: PlanId; cycle: "monthly" | "annual"; token: string } | null>(null)
 
-  const orderRef = useRef<PublicOrder | null>(null)
-
-  const checkRunning = useRef(false)
-
-  const refreshOrder = useCallback(
-    async (confirmPayment = false, showBusy = false) => {
-      if (!orderNsu || checkRunning.current) return
-
-      checkRunning.current = true
-
-      if (showBusy) setCheckingPayment(true)
-
-      let confirmationFailed = false
-
-      try {
-        if (confirmPayment) {
-          try {
-            await api("/api/public/billing/confirm", {
-              method: "POST",
-
-              body: {
-                order_nsu: orderNsu,
-
-                transaction_nsu: transactionNsu,
-
-                slug,
-              },
-            })
-          } catch {
-            confirmationFailed = true
-          }
-        }
-
-        const current = await api<PublicOrder>(
-          `/api/public/billing/status?order_nsu=${encodeURIComponent(orderNsu)}`,
-        )
-
-        orderRef.current = current
-
-        setOrder(current)
-
-        setPaymentError(
-          confirmationFailed && current.status === "pending"
-            ? "A confirmação ainda está sendo processada. Vamos verificar novamente em instantes."
-            : "",
-        )
-      } catch (reason) {
-        setPaymentError(errorMessage(reason))
-      } finally {
-        checkRunning.current = false
-
-        if (showBusy) setCheckingPayment(false)
-      }
-    },
-
-    [orderNsu, slug, transactionNsu],
-  )
+  const refreshAsaasOrder = useCallback(async () => {
+    if (!asaasOrderToken || asaasCheckRunning.current) return
+    asaasCheckRunning.current = true
+    try {
+      const current = await api<PublicAsaasOrder>(
+        `/api/public/billing/asaas/status?token=${encodeURIComponent(asaasOrderToken)}`,
+      )
+      setAsaasOrder(current)
+      setPaymentError("")
+    } catch (reason) {
+      setPaymentError(errorMessage(reason))
+    } finally {
+      asaasCheckRunning.current = false
+    }
+  }, [asaasOrderToken])
 
   useEffect(() => {
-    if (!orderNsu) return
-
-    void refreshOrder(Boolean(transactionNsu || slug))
-
+    if (!asaasOrderToken) return
+    void refreshAsaasOrder()
     const timer = window.setInterval(() => {
-      if (
-        !checkRunning.current &&
-        (!orderRef.current || orderRef.current.status === "pending")
-      )
-        void refreshOrder()
+      if (!asaasCheckRunning.current && asaasOrder?.status !== "paid" && asaasOrder?.status !== "claimed")
+        void refreshAsaasOrder()
     }, 5000)
-
     return () => window.clearInterval(timer)
-  }, [orderNsu, refreshOrder, slug, transactionNsu])
+  }, [asaasOrder?.status, asaasOrderToken, refreshAsaasOrder])
 
   async function checkout(planId: PlanId) {
     setCheckoutError("")
@@ -188,16 +138,23 @@ export default function SalesPage() {
     setLoadingPlan(planId)
 
     try {
-      const result = await api<{ checkoutUrl: string }>(
+      const cycle = annual ? "annual" : "monthly"
+      const token = publicToken.current?.planId === planId && publicToken.current.cycle === cycle
+        ? publicToken.current.token
+        : `asaas_${crypto.randomUUID()}`
+      publicToken.current = { planId, cycle, token }
+      const result = await api<{ checkoutUrl: string; asaasOrderToken?: string; reference?: string }>(
         "/api/public/billing/checkout",
 
         {
           method: "POST",
 
-          body: { planId, cycle: annual ? "annual" : "monthly" },
+          body: { planId, cycle, token },
         },
       )
 
+      if (result.asaasOrderToken && result.reference)
+        sessionStorage.setItem(`asaas-order:${result.reference}`, result.asaasOrderToken)
       window.location.assign(result.checkoutUrl)
     } catch (reason) {
       setCheckoutError(errorMessage(reason))
@@ -206,81 +163,53 @@ export default function SalesPage() {
     }
   }
 
-  if (orderNsu && order?.status === "paid")
+  if (asaasOrderToken && asaasOrder?.status === "paid")
     return (
       <div className="sales-registration">
         <div className="sales-registration-heading">
           <a className="sales-brand" href="/vendas">
             <img src="/app-icon.png" alt="" />
-            <span>
-              AV Flow <b>CRM</b>
-            </span>
+            <span>AV Flow <b>CRM</b></span>
           </a>
-          <span className="sales-paid-badge">
-            <BadgeCheck size={16} /> Pagamento confirmado
-          </span>
+          <span className="sales-paid-badge"><BadgeCheck size={16} /> Pagamento confirmado</span>
         </div>
         <AuthScreen
-          paidOrderNsu={orderNsu}
-          onDone={() => window.location.assign("/")}
+          paidAsaasOrderToken={asaasOrderToken}
+          onDone={() => {
+            if (asaasReference) sessionStorage.removeItem(`asaas-order:${asaasReference}`)
+            window.location.assign("/")
+          }}
         />
       </div>
     )
 
-  if (orderNsu)
+  if (asaasOrderToken)
     return (
       <main className="sales-checkout-state">
         <a className="sales-brand" href="/vendas">
           <img src="/app-icon.png" alt="" />
-          <span>
-            AV Flow <b>CRM</b>
-          </span>
+          <span>AV Flow <b>CRM</b></span>
         </a>
-        {order?.status === "claimed" ? (
+        {asaasOrder?.status === "claimed" ? (
           <section className="sales-state-card">
-            <span className="sales-state-icon success">
-              <BadgeCheck size={25} />
-            </span>
+            <span className="sales-state-icon success"><BadgeCheck size={25} /></span>
             <p className="sales-eyebrow">PAGAMENTO JÁ VINCULADO</p>
             <h1>Seu plano já está associado a uma conta.</h1>
             <p>Entre no AV Flow CRM para continuar.</p>
-            <a className="sales-button primary" href="/">
-              Acessar minha conta <ArrowRight size={17} />
-            </a>
+            <a className="sales-button primary" href="/">Acessar minha conta <ArrowRight size={17} /></a>
           </section>
         ) : (
           <section className="sales-state-card">
-            <span className="sales-state-icon">
-              <CircleDollarSign size={25} />
-            </span>
+            <span className="sales-state-icon"><CircleDollarSign size={25} /></span>
             <p className="sales-eyebrow">CONFIRMAÇÃO DE PAGAMENTO</p>
-            <h1>
-              {order?.status === "paid"
-                ? "Pagamento confirmado"
-                : "Estamos confirmando seu pagamento"}
-            </h1>
-            <p>
-              {order?.status === "paid"
-                ? "Seu acesso está pronto. Atualize esta página para continuar com o cadastro."
-                : "A confirmação segura é feita pela InfinitePay. Assim que recebermos a confirmação, liberaremos o cadastro da sua conta."}
-            </p>
-            {paymentError && (
-              <p className="sales-alert" role="status">
-                {paymentError}
-              </p>
-            )}
-            <button
-              className="sales-button primary"
-              type="button"
-              disabled={checkingPayment}
-              onClick={() => void refreshOrder(true, true)}
-            >
-              {checkingPayment
-                ? "Verificando..."
-                : "Já paguei — verificar novamente"}
-              <ArrowRight size={17} />
+            <h1>{asaasOrder?.status === "paid" ? "Pagamento confirmado" : "Estamos confirmando seu pagamento"}</h1>
+            <p>{asaasOrder?.status === "paid"
+              ? "Crie sua conta para ativar o plano contratado."
+              : "A confirmação segura pode levar alguns instantes. Assim que o pagamento for confirmado, liberaremos o cadastro."}</p>
+            {paymentError && <p className="sales-alert" role="status">{paymentError}</p>}
+            <button className="sales-button primary" type="button" onClick={() => void refreshAsaasOrder()}>
+              Verificar pagamento <ArrowRight size={17} />
             </button>
-            <small>Pedido: {orderNsu}</small>
           </section>
         )}
       </main>
@@ -336,7 +265,7 @@ export default function SalesPage() {
               <div className="sales-trust-row">
                 <span>
                   <ShieldCheck size={16} /> Pagamento processado pela
-                  InfinitePay
+                  pagamento seguro
                 </span>
                 <span>
                   <UsersRound size={16} /> Até 5 usuários no Scale
@@ -587,7 +516,7 @@ export default function SalesPage() {
                   {loadingPlan !== plan.id && <ArrowRight size={16} />}
                 </button>
                 <small className="sales-plan-note">
-                  <ShieldCheck size={14} /> Checkout seguro pela InfinitePay
+                  <ShieldCheck size={14} /> Checkout seguro
                 </small>
               </article>
             ))}
@@ -620,7 +549,7 @@ export default function SalesPage() {
                 <ChevronDown size={17} />
               </summary>
               <p>
-                A confirmação é validada pelo servidor junto à InfinitePay. Em
+                A confirmação é validada pelo servidor junto ao provedor de pagamento. Em
                 seguida, você cria sua conta com o plano já associado à empresa.
               </p>
             </details>

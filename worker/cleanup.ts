@@ -1,11 +1,12 @@
 import type { Env } from "./index"
+import { isAsaasEnvironment } from "./billing"
 
 export const INACTIVE_DAYS = 14
 
 // Empresa abandonada: criada há mais de 14 dias, só com o dono, sem nenhum dado
 // de uso (leads, contatos, integrações, conversas) e sem acesso recente.
 const asaasProtection = (organization: string) => `
-    AND NOT EXISTS (SELECT 1 FROM asaas_subscriptions a WHERE a.organization_id = ${organization})
+    AND NOT EXISTS (SELECT 1 FROM asaas_billing_subscriptions a WHERE a.organization_id = ${organization})
     AND NOT EXISTS (SELECT 1 FROM asaas_checkout_attempts a WHERE a.organization_id = ${organization})`
 
 const abandonedOrgs = (protectAsaas: boolean) => `
@@ -25,7 +26,8 @@ const abandonedOrgs = (protectAsaas: boolean) => `
     ${protectAsaas ? asaasProtection("o.id") : ""}`
 
 export async function cleanupInactiveAccounts(env: Env) {
-  const protectAsaas = env.ASAAS_ENVIRONMENT === "sandbox"
+  const protectAsaas =
+    env.ASAAS_ACCOUNT_CHECKOUT_ENABLED === "true" && isAsaasEnvironment(env)
   const abandoned = abandonedOrgs(protectAsaas)
   const unverified = await env.DB.prepare(
     `SELECT id FROM users WHERE email_verified_at IS NULL AND platform_role = 'user'

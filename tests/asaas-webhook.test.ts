@@ -11,8 +11,11 @@ function setup() {
   const dbApi = {
     prepare(sql: string) {
       return {
+        async first() { return db.prepare(sql).get() },
         bind(...args: unknown[]) {
-          return { async run() { return db.prepare(sql).run(...args as never[]) } }
+          return {
+            async run() { return db.prepare(sql).run(...args as never[]) },
+          }
         },
       }
     },
@@ -22,6 +25,7 @@ function setup() {
     DB: dbApi,
     APP_ORIGIN: "https://sandbox.example.test",
     ASAAS_ENVIRONMENT: "sandbox",
+    ASAAS_API_KEY: "sandbox-test-key",
     ASAAS_WEBHOOK_TOKEN: token,
   } as unknown as Env
   const call = (body: string, provided = token, override = env) =>
@@ -34,14 +38,15 @@ function setup() {
 }
 
 describe("webhook Asaas em homologação", () => {
-  it("does not expose application routes in the isolated worker", async () => {
+  it("serves the application health route from the isolated worker", async () => {
     const { db, env } = setup()
     const response = await sandbox.fetch(
-      new Request("https://sandbox.example.test/api/auth/register", { method: "POST" }),
+      new Request("https://sandbox.example.test/api/health"),
       env,
       { waitUntil() {} } as ExecutionContext,
     )
-    expect(response.status).toBe(404)
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({ status: "ok", database: "connected" })
     db.close()
   })
 
@@ -61,15 +66,18 @@ describe("webhook Asaas em homologação", () => {
     db.close()
   })
 
-  it("rejects unauthorized and malformed requests, and is disabled outside Sandbox", async () => {
+  it("rejects unauthorized and malformed requests, and accepts configured production events", async () => {
     const { db, call, env } = setup()
     expect((await call("{}", "wrong-token")).status).toBe(401)
     expect((await call("not-json")).status).toBe(400)
     expect((await call(JSON.stringify({ id: "evt_1", event: "bad event" }))).status).toBe(400)
     expect((await call(JSON.stringify({ id: "evt_1", event: "PAYMENT_RECEIVED" }), undefined, {
-      ...env, ASAAS_ENVIRONMENT: "production",
+      ...env, ASAAS_ENVIRONMENT: "production", ASAAS_API_KEY: undefined,
     })).status).toBe(503)
-    expect(db.prepare("SELECT COUNT(*) count FROM asaas_events").get()).toEqual({ count: 0 })
+    expect((await call(JSON.stringify({ id: "evt_2", event: "PAYMENT_RECEIVED" }), undefined, {
+      ...env, ASAAS_ENVIRONMENT: "production", ASAAS_API_KEY: "production-test-key",
+    })).status).toBe(200)
+    expect(db.prepare("SELECT COUNT(*) count FROM asaas_events").get()).toEqual({ count: 1 })
     db.close()
   })
 

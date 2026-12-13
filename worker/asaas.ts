@@ -1,26 +1,24 @@
-import { ANNUAL_MONTHS_CHARGED, PLAN_PRICES, type Cycle } from "./billing"
+import { ANNUAL_MONTHS_CHARGED, isAsaasEnvironment, PLAN_PRICES, type Cycle } from "./billing"
 
 export type AsaasConfig = {
   ASAAS_ENVIRONMENT?: string
   ASAAS_API_KEY?: string
 }
 
-type AsaasEnvironment = "sandbox" | "production"
-
 export const ASAAS_CHECKOUT_MINUTES = 60
 
+export const isAsaasConfigured = (env: AsaasConfig) =>
+  isAsaasEnvironment(env) && Boolean(env.ASAAS_API_KEY)
+
 function configuration(env: AsaasConfig): { apiUrl: string; checkoutHost: string; apiKey: string } {
-  const environment: AsaasEnvironment | undefined =
-    env.ASAAS_ENVIRONMENT === "sandbox" || env.ASAAS_ENVIRONMENT === "production"
-      ? env.ASAAS_ENVIRONMENT
-      : undefined
-  if (!environment || !env.ASAAS_API_KEY)
+  const apiKey = env.ASAAS_API_KEY
+  if (!isAsaasConfigured(env) || !apiKey)
     throw new Error("Asaas não configurado.")
 
   return {
-    apiUrl: environment === "sandbox" ? "https://api-sandbox.asaas.com/v3" : "https://api.asaas.com/v3",
-    checkoutHost: environment === "sandbox" ? "sandbox.asaas.com" : "asaas.com",
-    apiKey: env.ASAAS_API_KEY,
+    apiUrl: env.ASAAS_ENVIRONMENT === "sandbox" ? "https://api-sandbox.asaas.com/v3" : "https://api.asaas.com/v3",
+    checkoutHost: env.ASAAS_ENVIRONMENT === "sandbox" ? "sandbox.asaas.com" : "asaas.com",
+    apiKey,
   }
 }
 
@@ -33,7 +31,7 @@ export class AsaasRequestError extends Error {
   }
 }
 
-async function asaasRequest(env: AsaasConfig, path: string, method: "GET" | "POST" | "PUT", body?: unknown): Promise<unknown> {
+async function asaasRequest(env: AsaasConfig, path: string, method: "GET" | "POST" | "PUT" | "DELETE", body?: unknown): Promise<unknown> {
   const { apiUrl, apiKey } = configuration(env)
   let response: Response
   try {
@@ -117,6 +115,65 @@ export async function createAsaasCheckout(
 
 export async function getAsaasSubscription(env: AsaasConfig, subscriptionId: string): Promise<Record<string, unknown>> {
   return object(await asaasRequest(env, `/subscriptions/${encodeURIComponent(subscriptionId)}`, "GET"))
+}
+
+export async function updateAsaasSubscription(
+  env: AsaasConfig,
+  subscriptionId: string,
+  body: { value: number; description: string; updatePendingPayments: false },
+): Promise<Record<string, unknown>> {
+  return object(await asaasRequest(env, `/subscriptions/${encodeURIComponent(subscriptionId)}`, "PUT", body))
+}
+
+export async function deleteAsaasSubscription(
+  env: AsaasConfig,
+  subscriptionId: string,
+): Promise<Record<string, unknown>> {
+  return object(await asaasRequest(
+    env,
+    `/subscriptions/${encodeURIComponent(subscriptionId)}`,
+    "DELETE",
+  ))
+}
+
+export async function refundAsaasPayment(
+  env: AsaasConfig,
+  paymentId: string,
+): Promise<Record<string, unknown>> {
+  return object(await asaasRequest(
+    env,
+    `/payments/${encodeURIComponent(paymentId)}/refund`,
+    "POST",
+  ))
+}
+
+export async function listAsaasWebhooks(env: AsaasConfig): Promise<Record<string, unknown>[]> {
+  const raw = object(await asaasRequest(env, "/webhooks", "GET"))
+  if (!Array.isArray(raw.data)) throw new Error("Resposta inválida ao consultar webhooks Asaas.")
+  return raw.data.map(object)
+}
+
+export async function saveAsaasWebhook(
+  env: AsaasConfig,
+  webhookId: string | null,
+  body: {
+    name: string
+    url: string
+    email: string
+    interrupted: false
+    enabled: true
+    authToken: string
+    apiVersion: 3
+    sendType: "SEQUENTIALLY"
+    events: string[]
+  },
+): Promise<Record<string, unknown>> {
+  return object(await asaasRequest(
+    env,
+    webhookId ? `/webhooks/${encodeURIComponent(webhookId)}` : "/webhooks",
+    webhookId ? "PUT" : "POST",
+    body,
+  ))
 }
 
 export async function getAsaasPayment(env: AsaasConfig, paymentId: string): Promise<Record<string, unknown>> {

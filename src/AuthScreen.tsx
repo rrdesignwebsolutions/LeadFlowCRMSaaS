@@ -3,15 +3,15 @@ import { api, ApiError } from "./api";
 
 export default function AuthScreen({
   onDone,
-  paidOrderNsu,
+  paidAsaasOrderToken,
 }: {
   onDone: () => void
-  paidOrderNsu?: string
+  paidAsaasOrderToken?: string
 }) {
   const params = new URLSearchParams(window.location.search);
   const inviteToken = params.get("invite") ?? "";
   const verifyToken = params.get("verify") ?? "";
-  const [mode, setMode] = useState<"login" | "register">(inviteToken || paidOrderNsu || params.get("trial") === "1" ? "register" : "login");
+  const [mode, setMode] = useState<"login" | "register">(inviteToken || paidAsaasOrderToken || params.get("trial") === "1" ? "register" : "login");
   const [invite, setInvite] = useState<{ email: string; organization: string } | null>(null);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -49,16 +49,16 @@ export default function AuthScreen({
     event.preventDefault();
     const form = Object.fromEntries(new FormData(event.currentTarget)) as Record<string, string>;
     if (invite) form.inviteToken = inviteToken;
-    if (register && paidOrderNsu) form.order_nsu = paidOrderNsu;
+    if (register && paidAsaasOrderToken) form.asaas_order_token = paidAsaasOrderToken;
     setBusy(true);
     setError("");
     setNotice("");
     try {
       const result = await api<{ verify?: boolean; email?: string; sent?: boolean }>(mode === "login" ? "/api/auth/login" : "/api/auth/register", { method: "POST", body: form });
-      if (mode === "login" && paidOrderNsu)
+      if (mode === "login" && paidAsaasOrderToken)
         await api("/api/billing/claim-public", {
           method: "POST",
-          body: { order_nsu: paidOrderNsu },
+          body: { asaas_order_token: paidAsaasOrderToken },
         });
       if (result.verify) {
         setPendingEmail(result.email ?? form.email ?? "");
@@ -105,8 +105,8 @@ export default function AuthScreen({
           <span>AV Flow <b>CRM</b><small>Acelera Vendas</small></span>
         </div>
         <h1>{invite ? `Entrar em ${invite.organization}` : register ? "Criar conta" : "Entrar"}</h1>
-        {paidOrderNsu && register && <p className="muted">Pagamento confirmado. Crie sua conta para ativar o plano.</p>}
-        {!paidOrderNsu && !inviteToken && register && <p className="muted">Teste grátis por 7 dias com acesso a todos os recursos.</p>}
+        {paidAsaasOrderToken && register && <p className="muted">Pagamento confirmado. Crie sua conta para ativar o plano.</p>}
+        {!paidAsaasOrderToken && !inviteToken && register && <p className="muted">Teste grátis por 7 dias com acesso a todos os recursos.</p>}
         {register && !inviteToken && <label>Empresa<input name="company" required autoComplete="organization" /></label>}
         {register && <label>Seu nome<input name="name" required autoComplete="name" /></label>}
         <label>E-mail<input name="email" type="email" required autoComplete="email" defaultValue={invite?.email} key={invite?.email} readOnly={!!invite} /></label>

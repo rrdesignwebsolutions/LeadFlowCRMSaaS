@@ -4,6 +4,11 @@ compatibility_date = "2025-03-01"
 workers_dev = true
 preview_urls = false
 
+[assets]
+directory = "./dist"
+binding = "ASSETS"
+not_found_handling = "single-page-application"
+
 [triggers]
 crons = ["*/5 * * * *"]
 
@@ -16,3 +21,6 @@ migrations_dir = "migrations"
 [vars]
 APP_ORIGIN = "https://leadflow-asaas-homologacao.contato-167.workers.dev"
 ASAAS_ENVIRONMENT = "sandbox"
+ASAAS_ACCOUNT_CHECKOUT_ENABLED = "true"
+ASAAS_PUBLIC_CHECKOUT_ENABLED = "true"
+SUPPORT_EMAIL = "contato@rrdesignwebsolutions.com.br"

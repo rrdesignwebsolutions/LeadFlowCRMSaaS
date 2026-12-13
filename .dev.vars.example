@@ -2,7 +2,9 @@ SESSION_SECRET=gere-um-segredo-aleatorio-com-pelo-menos-32-bytes
 META_APP_SECRET=
 META_VERIFY_TOKEN=
 META_ACCESS_TOKEN=
-INFINITEPAY_API_KEY=
+ASAAS_ENVIRONMENT=sandbox
+ASAAS_API_KEY=
+ASAAS_WEBHOOK_TOKEN=gere-um-token-aleatorio-com-pelo-menos-32-caracteres
 pnpm exec wrangler d1 execute av-flow-crm-db --remote --command "UPDATE messages SET body='[Mensagem indisponível no histórico]' WHERE body='[errors]'"
 pnpm exec wrangler r2 bucket create av-flow-catalog
 pnpm run cf:deploy

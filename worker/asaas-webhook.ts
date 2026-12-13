@@ -1,4 +1,5 @@
 import { constantTimeEqual } from "./index"
+import { isAsaasConfigured } from "./asaas"
 import type { Env } from "./index"
 
 const json = (data: unknown, status = 200) =>
@@ -15,7 +16,7 @@ function identifier(value: unknown): string | null {
 }
 
 export async function receiveAsaasWebhook(request: Request, env: Env): Promise<Response> {
-  if (env.ASAAS_ENVIRONMENT !== "sandbox" || !env.ASAAS_WEBHOOK_TOKEN ||
+  if (!isAsaasConfigured(env) || !env.ASAAS_WEBHOOK_TOKEN ||
       env.ASAAS_WEBHOOK_TOKEN.length < 32)
     return json({ error: "Webhook Asaas indisponível." }, 503)
 

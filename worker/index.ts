@@ -8,6 +8,17 @@ import { quickReplyRoutes } from "./quick-replies"
 import { effectiveLeadStatus } from "./lead-status"
 import { receiveAsaasWebhook } from "./asaas-webhook"
 import { CheckoutUnavailable, createAccountAsaasCheckout } from "./asaas-checkout"
+import { cancelAsaasSubscription, requestAsaasRefund } from "./asaas-lifecycle"
+import { processPendingAsaasEvents } from "./asaas-reconcile"
+import { changeAsaasPlan } from "./asaas-plan-change"
+import {
+  claimPublicAsaasCheckout,
+  createPublicAsaasCheckout,
+  publicAsaasCheckoutStatus,
+  registerPublicAsaasCheckout,
+} from "./asaas-public"
+import { ensureAsaasWebhook } from "./asaas-webhook-setup"
+import { isAsaasConfigured } from "./asaas"
 import { commercialRoutes, validOrigin } from "./commercial"
 import {
   catalogRoutes,
@@ -17,14 +28,7 @@ import {
 } from "./catalog"
 import { brandingRoutes } from "./branding"
 import {
-  confirmOrder,
-  confirmPublicCheckout,
-  claimPublicCheckout,
-  createCheckout,
-  createPublicCheckout,
-  dynamicBillingEnabled,
   PLAN_PRICES,
-  publicCheckoutStatus,
   sendBillingReminders,
   subscriptionFor,
   TRIAL_DAYS,
@@ -75,6 +79,8 @@ export interface Env {
 
   ASAAS_ACCOUNT_CHECKOUT_ENABLED?: string
 
+  ASAAS_PUBLIC_CHECKOUT_ENABLED?: string
+
   SESSION_SECRET?: string
 
   META_APP_ID?: string
@@ -101,15 +107,6 @@ export interface Env {
 
   OPENAI_TRANSCRIPTION_MODEL?: string
 
-  INFINITEPAY_ESSENCIAL_URL?: string
-
-  INFINITEPAY_PRO_URL?: string
-
-  INFINITEPAY_SCALE_URL?: string
-  /** Chave da API de Checkout da InfinitePay (secret). Habilita a ativação automática. */
-  INFINITEPAY_API_KEY?: string
-  /** InfiniteTag da conta (sem o $). */
-  INFINITEPAY_HANDLE?: string
   /** Chave da API Resend para enviar e-mails de confirmação (secret). */
   RESEND_API_KEY?: string
   /** Remetente verificado, ex.: "AV Flow CRM <no-reply@seudominio.com>". */
@@ -134,23 +131,6 @@ const json = (data: unknown, status = 200, headers: HeadersInit = {}) =>
   })
 
 const id = () => crypto.randomUUID()
-
-const billingPlanUrls = (env: Env) => ({
-  essencial: env.INFINITEPAY_ESSENCIAL_URL,
-  pro: env.INFINITEPAY_PRO_URL,
-  scale: env.INFINITEPAY_SCALE_URL,
-})
-
-export const isValidInfinitePayCheckoutUrl = (value: string | undefined) => {
-  if (!value) return false
-  try {
-    const url = new URL(value)
-    return url.protocol === "https:" &&
-      (url.hostname === "infinitepay.io" || url.hostname.endsWith(".infinitepay.io"))
-  } catch {
-    return false
-  }
-}
 
 const hex = (buffer: ArrayBuffer) =>
   [...new Uint8Array(buffer)]
@@ -249,6 +229,7 @@ async function authRoutes(request: Request, env: Env, path: string) {
       password?: string
       inviteToken?: string
       order_nsu?: string
+      asaas_order_token?: string
     }>()
 
     if (body.inviteToken) return acceptInvite(env, body)
@@ -267,6 +248,9 @@ async function authRoutes(request: Request, env: Env, path: string) {
       )
 
     const orderNsu = body.order_nsu?.trim() ?? ""
+    const asaasOrderToken = body.asaas_order_token?.trim() ?? ""
+    if (orderNsu && asaasOrderToken)
+      return json({ error: "Pedidos de pagamento incompatíveis." }, 400)
     const order = orderNsu ? await env.DB.prepare(
       `SELECT status,claimed_organization_id claimedOrganizationId
        FROM public_checkout_orders WHERE order_nsu=?`,
@@ -297,7 +281,25 @@ async function authRoutes(request: Request, env: Env, path: string) {
       const password = await passwordHash(body.password!, salt)
       const company = body.company.trim()
       const companySlug = `${company.toLowerCase().replace(/[^a-z0-9]+/g, "-")}-${orgId.slice(0, 6)}`
-      const results = await env.DB.batch(!orderNsu ? [
+      if (asaasOrderToken) {
+        const registered = await registerPublicAsaasCheckout(env, {
+          token: asaasOrderToken,
+          organizationId: orgId,
+          userId,
+          company,
+          slug: companySlug,
+          name: body.name.trim(),
+          email,
+          passwordHash: password,
+          passwordSalt: salt,
+        })
+        if (!registered)
+          return json(
+            { error: "O pagamento ainda não foi confirmado ou já foi vinculado.", code: "payment_required" },
+            402,
+          )
+      } else {
+        const results = await env.DB.batch(!orderNsu ? [
         env.DB.prepare("INSERT INTO organizations(id,name,slug) VALUES(?,?,?)")
           .bind(orgId, company, companySlug),
         env.DB.prepare("INSERT INTO users(id,email,name,password_hash,password_salt) VALUES(?,?,?,?,?)")
@@ -355,13 +357,14 @@ async function authRoutes(request: Request, env: Env, path: string) {
            SELECT order_nsu,?,plan,amount_cents,'paid',transaction_nsu,created_at,paid_at,period_days
            FROM public_checkout_orders WHERE order_nsu=? AND claimed_organization_id=?`,
         ).bind(orgId, orderNsu, orgId),
-      ])
+        ])
 
-      if (orderNsu && !results[0]?.meta.changes)
-        return json(
-          { error: "Este pagamento já foi vinculado a uma conta.", code: "payment_used" },
-          409,
-        )
+        if (orderNsu && !results[0]?.meta.changes)
+          return json(
+            { error: "Este pagamento já foi vinculado a uma conta.", code: "payment_used" },
+            409,
+          )
+      }
 
       if (emailVerificationEnabled(env)) {
         const sent = await sendVerificationEmail(env, userId, email, body.name.trim())
@@ -728,29 +731,12 @@ async function api(
   if (url.pathname === "/api/billing/webhook/asaas" && request.method === "POST")
     return receiveAsaasWebhook(request, env)
 
-  if (url.pathname === "/api/billing/webhook/infinitepay" && request.method === "POST") {
-    const body: Record<string, unknown> = await request.json<Record<string, unknown>>().catch(() => ({}))
-
-    const input = {
-      orderNsu: body.order_nsu,
-      transactionNsu: body.transaction_nsu,
-      slug: body.invoice_slug ?? body.slug,
-    }
-    const accountOrder = await confirmOrder(env, input)
-    const result =
-      accountOrder === "ignored"
-        ? await confirmPublicCheckout(env, input)
-        : accountOrder
-
-    return result === "error" ? json({ error: "Falha ao confirmar." }, 502) : json({ ok: true })
-  }
-
   if (
     url.pathname === "/api/public/billing/checkout" &&
     request.method === "POST"
   ) {
-    const body: { planId?: string; cycle?: string } = await request
-      .json<{ planId?: string; cycle?: string }>()
+    const body: { planId?: string; cycle?: string; token?: string } = await request
+      .json<{ planId?: string; cycle?: string; token?: string }>()
       .catch(() => ({}))
     const planId = body.planId ?? ""
 
@@ -758,64 +744,36 @@ async function api(
       return json({ error: "Escolha um plano válido." }, 400)
     if (body.cycle && !["monthly", "annual"].includes(body.cycle))
       return json({ error: "Periodicidade inválida." }, 400)
-    if (!dynamicBillingEnabled(env))
-      return json(
-        { error: "O pagamento online está temporariamente indisponível." },
-        503,
+    try {
+      const checkout = await createPublicAsaasCheckout(
+        env,
+        body.token ?? "",
+        planId,
+        body.cycle === "annual" ? "annual" : "monthly",
       )
-
-    const checkout = await createPublicCheckout(
-      env,
-      planId,
-      body.cycle === "annual" ? "annual" : "monthly",
-    )
-    return checkout
-      ? json(checkout, 201)
-      : json(
-          { error: "Não foi possível abrir o pagamento. Tente novamente." },
-          502,
-        )
+      return json({ ...checkout, asaasOrderToken: body.token }, 201)
+    } catch (error) {
+      if (error instanceof CheckoutUnavailable) return json({ error: error.message }, 503)
+      throw error
+    }
   }
 
   if (
-    url.pathname === "/api/public/billing/confirm" &&
-    request.method === "POST"
-  ) {
-    const body: Record<string, unknown> = await request
-      .json<Record<string, unknown>>()
-      .catch(() => ({}))
-    const result = await confirmPublicCheckout(env, {
-      orderNsu: body.order_nsu,
-      transactionNsu: body.transaction_nsu,
-      slug: body.slug,
-    })
-    if (result === "error")
-      return json(
-        { error: "Não foi possível confirmar o pagamento agora." },
-        502,
-      )
-
-    const status = await publicCheckoutStatus(
-      env,
-      typeof body.order_nsu === "string" ? body.order_nsu : "",
-    )
-    return status
-      ? json(status)
-      : json({ error: "Pedido de pagamento não encontrado." }, 404)
-  }
-
-  if (
-    url.pathname === "/api/public/billing/status" &&
+    url.pathname === "/api/public/billing/asaas/status" &&
     request.method === "GET"
   ) {
-    const orderNsu = url.searchParams.get("order_nsu")?.trim() ?? ""
-    if (!/^public_[0-9a-f-]{36}$/.test(orderNsu))
-      return json({ error: "Pedido de pagamento inválido." }, 400)
-
-    const status = await publicCheckoutStatus(env, orderNsu)
-    return status
-      ? json(status)
-      : json({ error: "Pedido de pagamento não encontrado." }, 404)
+    try {
+      const status = await publicAsaasCheckoutStatus(
+        env,
+        url.searchParams.get("token")?.trim() ?? "",
+      )
+      return status
+        ? json(status)
+        : json({ error: "Pedido de pagamento não encontrado." }, 404)
+    } catch (error) {
+      if (error instanceof CheckoutUnavailable) return json({ error: error.message }, 503)
+      throw error
+    }
   }
 
   if (url.pathname === "/api/health") {
@@ -940,124 +898,179 @@ async function api(
         { error: "Apenas administradores podem vincular um pagamento à empresa." },
         403,
       )
-    const body: { order_nsu?: string } = await request
-      .json<{ order_nsu?: string }>()
+    const body: { asaas_order_token?: string } = await request
+      .json<{ asaas_order_token?: string }>()
       .catch(() => ({}))
-    const orderNsu = body.order_nsu?.trim() ?? ""
-    if (!/^public_[0-9a-f-]{36}$/.test(orderNsu))
+    if (!body.asaas_order_token)
       return json({ error: "Pedido de pagamento inválido." }, 400)
-
-    const claimed = await claimPublicCheckout(
-      env,
-      orderNsu,
-      auth.organizationId,
-    )
-    if (!claimed)
-      return json(
-        { error: "O pagamento não foi confirmado ou já foi vinculado a outra conta." },
-        409,
+    try {
+      const claimed = await claimPublicAsaasCheckout(
+        env,
+        body.asaas_order_token.trim(),
+        auth.organizationId,
       )
-
-    await audit(env, auth, "billing.public_order_claimed", "billing_order", orderNsu)
-    return json({ ok: true })
+      if (!claimed)
+        return json({ error: "Pagamento não confirmado ou conta incompatível.", code: "payment_unavailable" }, 409)
+      await audit(env, auth, "billing.asaas_public_order_claimed", "asaas_public_checkout")
+      return json({ ok: true })
+    } catch (error) {
+      if (error instanceof CheckoutUnavailable) return json({ error: error.message }, 409)
+      throw error
+    }
   }
 
   if (url.pathname === "/api/billing/plans" && request.method === "GET") {
-    if (env.ASAAS_ACCOUNT_CHECKOUT_ENABLED === "true") {
-      const available = env.ASAAS_ENVIRONMENT === "sandbox" && env.ASAAS_API_KEY
-      return json({
-        available: available ? Object.keys(PLAN_PRICES) : [],
-        dynamic: Boolean(available),
-        provider: "asaas-sandbox",
-      })
-    }
-    const links = billingPlanUrls(env)
+    const enabled = env.ASAAS_ACCOUNT_CHECKOUT_ENABLED === "true" && isAsaasConfigured(env)
+    const current = await env.DB.prepare(
+      `SELECT plan,cycle,status,canceled_at canceledAt FROM asaas_billing_subscriptions
+       WHERE organization_id=? ORDER BY created_at DESC LIMIT 1`,
+    ).bind(auth.organizationId).first<{
+      plan: string
+      cycle: string
+      status: string
+      canceledAt: string | null
+    }>()
+    const latestPayment = await env.DB.prepare(
+      `SELECT p.payment_id paymentId,p.provider_status providerStatus,p.chargeback_status chargebackStatus,
+         p.paid,p.paid_through paidThrough,
+         (SELECT r.status FROM asaas_refund_attempts r WHERE r.payment_id=p.payment_id
+           ORDER BY r.created_at DESC LIMIT 1) refundStatus
+       FROM asaas_billing_payments p
+       JOIN asaas_billing_subscriptions s ON s.subscription_id=p.subscription_id
+       WHERE s.organization_id=? ORDER BY p.updated_at DESC LIMIT 1`,
+    ).bind(auth.organizationId).first<{
+      paymentId: string
+      providerStatus: string
+      chargebackStatus: string | null
+      paid: number
+      paidThrough: string
+      refundStatus: string | null
+    }>()
     return json({
-      available: dynamicBillingEnabled(env)
-        ? Object.keys(PLAN_PRICES)
-        : Object.entries(links)
-            .filter(([, value]) => isValidInfinitePayCheckoutUrl(value))
-            .map(([planId]) => planId),
-      dynamic: dynamicBillingEnabled(env),
+      available: enabled ? Object.keys(PLAN_PRICES) : [],
+      dynamic: enabled,
+      provider: isAsaasConfigured(env)
+        ? env.ASAAS_ENVIRONMENT === "sandbox" ? "asaas-sandbox" : "asaas"
+        : null,
+      environment: isAsaasConfigured(env) ? env.ASAAS_ENVIRONMENT : null,
+      currentPlan: current?.plan ?? null,
+      currentCycle: current?.cycle ?? null,
+      subscriptionStatus: current?.status ?? null,
+      canceledAt: current?.canceledAt ?? null,
+      accessEndsAt: subscription.endsAt,
+      hasAsaasSubscription: current?.status === "ACTIVE" || current?.status === "INACTIVE",
+      latestPayment: latestPayment ?? null,
     })
   }
 
-  if (url.pathname === "/api/billing/confirm" && request.method === "POST") {
-    const body: Record<string, unknown> = await request.json<Record<string, unknown>>().catch(() => ({}))
-
-    await confirmOrder(env, {
-      orderNsu: body.order_nsu,
-      transactionNsu: body.transaction_nsu,
-      slug: body.slug,
-      organizationId: auth.organizationId,
-    })
-
-    return json({ ok: true })
+  if (url.pathname === "/api/billing/asaas/webhook" && request.method === "POST") {
+    if (auth.role !== "admin")
+      return json({ error: "Apenas administradores podem configurar a homologação." }, 403)
+    if (!isAsaasConfigured(env) || env.ASAAS_ACCOUNT_CHECKOUT_ENABLED !== "true")
+      return json({ error: "A configuração do webhook Asaas está indisponível." }, 503)
+    try {
+      await ensureAsaasWebhook(env)
+      await audit(env, auth, "billing.asaas_webhook_configured", "asaas_webhook")
+      return json({ ok: true })
+    } catch (error) {
+      console.error("asaas_webhook_setup_failed", {
+        errorType: error instanceof Error ? error.name : "unknown",
+      })
+      return json({ error: "Não foi possível configurar o webhook Asaas. Verifique as permissões e tente novamente." }, 503)
+    }
   }
 
   if (url.pathname === "/api/billing/checkout" && request.method === "POST") {
     if (auth.role !== "admin")
       return json({ error: "Apenas administradores podem contratar ou alterar o plano." }, 403)
 
-    if (env.ASAAS_ACCOUNT_CHECKOUT_ENABLED === "true") {
-      if (env.ASAAS_ENVIRONMENT !== "sandbox" || !env.ASAAS_API_KEY)
-        return json({ error: "O pagamento Asaas de testes está indisponível." }, 503)
-      let payload: unknown
-      try {
-        payload = await request.json()
-      } catch {
-        return json({ error: "Dados de contratação inválidos." }, 400)
-      }
-      if (!payload || typeof payload !== "object" || Array.isArray(payload))
-        return json({ error: "Dados de contratação inválidos." }, 400)
-      const body = payload as Record<string, unknown>
-      if (typeof body.planId !== "string" ||
-          !Object.prototype.hasOwnProperty.call(PLAN_PRICES, body.planId) ||
-          (body.cycle !== undefined && body.cycle !== "monthly" && body.cycle !== "annual"))
-        return json({ error: "Plano ou periodicidade inválidos." }, 400)
-      try {
-        return json(await createAccountAsaasCheckout(
-          env, auth.organizationId, body.planId, body.cycle === "annual" ? "annual" : "monthly",
-        ))
-      } catch (error) {
-        if (error instanceof CheckoutUnavailable) return json({ error: error.message }, 409)
-        throw error
-      }
+    let payload: unknown
+    try {
+      payload = await request.json()
+    } catch {
+      return json({ error: "Dados de contratação inválidos." }, 400)
     }
+    if (!payload || typeof payload !== "object" || Array.isArray(payload))
+      return json({ error: "Dados de contratação inválidos." }, 400)
+    const body = payload as Record<string, unknown>
+    if (typeof body.planId !== "string" ||
+        !Object.prototype.hasOwnProperty.call(PLAN_PRICES, body.planId) ||
+        (body.cycle !== undefined && body.cycle !== "monthly" && body.cycle !== "annual"))
+      return json({ error: "Plano ou periodicidade inválidos." }, 400)
+    try {
+      return json(await createAccountAsaasCheckout(
+        env, auth.organizationId, body.planId, body.cycle === "annual" ? "annual" : "monthly",
+      ))
+    } catch (error) {
+      if (error instanceof CheckoutUnavailable) return json({ error: error.message }, 409)
+      throw error
+    }
+  }
 
-    const body = await request.json<{ planId?: string; cycle?: string }>()
+  if (url.pathname === "/api/billing/cancel" && request.method === "POST") {
+    if (auth.role !== "admin")
+      return json({ error: "Apenas administradores podem cancelar a assinatura." }, 403)
+    try {
+      const result = await cancelAsaasSubscription(env, auth.organizationId)
+      await audit(env, auth, "billing.asaas_subscription_canceled", "subscription")
+      return json(result)
+    } catch (error) {
+      if (error instanceof CheckoutUnavailable) return json({ error: error.message }, 409)
+      throw error
+    }
+  }
 
-    if (dynamicBillingEnabled(env)) {
-      const me = await env.DB.prepare("SELECT email FROM users WHERE id=?")
-        .bind(auth.userId)
-        .first<{ email: string }>()
-
-      const checkoutUrl = await createCheckout(
+  if (url.pathname === "/api/billing/refund" && request.method === "POST") {
+    if (auth.role !== "admin")
+      return json({ error: "Apenas administradores podem solicitar um estorno." }, 403)
+    let payload: unknown
+    try {
+      payload = await request.json()
+    } catch {
+      return json({ error: "Cobrança inválida." }, 400)
+    }
+    if (!payload || typeof payload !== "object" || Array.isArray(payload) ||
+        typeof (payload as Record<string, unknown>).paymentId !== "string")
+      return json({ error: "Cobrança inválida." }, 400)
+    try {
+      const result = await requestAsaasRefund(
         env,
         auth.organizationId,
-        body.planId ?? "",
-        me?.email,
-        body.cycle === "annual" ? "annual" : "monthly",
+        (payload as Record<string, string>).paymentId,
+        auth.userId,
       )
-
-      return checkoutUrl
-        ? json({ checkoutUrl })
-        : json({ error: "Não foi possível abrir o pagamento agora. Tente novamente." }, 502)
+      await audit(env, auth, "billing.asaas_refund_requested", "payment")
+      return json(result)
+    } catch (error) {
+      if (error instanceof CheckoutUnavailable) return json({ error: error.message }, 409)
+      throw error
     }
+  }
 
-    if (body.cycle === "annual")
-      return json({ error: "A cobrança anual ainda não está configurada." }, 503)
-    const links = billingPlanUrls(env)
-    const checkoutUrl = body.planId === "essencial"
-      ? links.essencial
-      : body.planId === "pro"
-        ? links.pro
-        : body.planId === "scale"
-          ? links.scale
-          : undefined
-    if (!isValidInfinitePayCheckoutUrl(checkoutUrl))
-      return json({ error: "O link recorrente deste plano ainda não foi configurado no sistema." }, 503)
-    return json({ checkoutUrl })
+  if (url.pathname === "/api/billing/plan-change" && request.method === "POST") {
+    if (auth.role !== "admin")
+      return json({ error: "Apenas administradores podem alterar o plano." }, 403)
+    let payload: unknown
+    try {
+      payload = await request.json()
+    } catch {
+      return json({ error: "Dados de plano inválidos." }, 400)
+    }
+    if (!payload || typeof payload !== "object" || Array.isArray(payload) ||
+        typeof (payload as Record<string, unknown>).planId !== "string")
+      return json({ error: "Escolha um plano válido." }, 400)
+    try {
+      const result = await changeAsaasPlan(
+        env,
+        auth.organizationId,
+        (payload as Record<string, string>).planId,
+      )
+      await audit(env, auth, "billing.asaas_plan_changed", "subscription", result.plan)
+      return json({ ok: true, ...result })
+    } catch (error) {
+      if (error instanceof CheckoutUnavailable) return json({ error: error.message }, 409)
+      throw error
+    }
   }
 
   if (url.pathname === "/api/auth/logout" && request.method === "POST") {
@@ -1786,6 +1799,15 @@ export default {
 
         const response = await api(request, env, url, ctx)
 
+        if (
+          url.pathname === "/api/billing/webhook/asaas" &&
+          request.method === "POST" &&
+          response.ok &&
+          env.ASAAS_ACCOUNT_CHECKOUT_ENABLED === "true" &&
+          isAsaasConfigured(env)
+        )
+          ctx.waitUntil(processPendingAsaasEvents(env))
+
         const headers = new Headers(response.headers)
 
         headers.set("x-content-type-options", "nosniff")
@@ -1813,6 +1835,8 @@ export default {
   },
 
   async scheduled(event: ScheduledController, env: Env, ctx: ExecutionContext) {
+    if (env.ASAAS_ACCOUNT_CHECKOUT_ENABLED === "true" && isAsaasConfigured(env))
+      ctx.waitUntil(processPendingAsaasEvents(env))
     if (event.cron === "0 6 * * *") {
       ctx.waitUntil(cleanupInactiveAccounts(env))
       ctx.waitUntil(sendBillingReminders(env))
