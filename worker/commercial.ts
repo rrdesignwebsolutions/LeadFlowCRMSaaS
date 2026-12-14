@@ -80,10 +80,22 @@ export async function commercialRoutes(request: Request, env: Env, auth: Session
     if (url.pathname.endsWith("/spend")) {
       if (typeof body.date !== "string" || !validDate(body.date) || (body.platform !== "meta_ads" && body.platform !== "google_ads"))
         return json({ error: "Informe data e plataforma válidas." }, 400)
-      await env.DB.prepare(`INSERT INTO commercial_ad_spend(organization_id,spend_date,platform,amount_cents,updated_by)
-        VALUES(?,?,?,?,?) ON CONFLICT(organization_id,spend_date,platform) DO UPDATE SET
-        amount_cents=excluded.amount_cents,updated_by=excluded.updated_by,updated_at=CURRENT_TIMESTAMP`)
-        .bind(auth.organizationId, body.date, body.platform, amount, auth.userId).run()
+      const days = body.days === undefined ? 1 : body.days
+      if (days !== 1 && days !== 7 && days !== 15 && days !== 30)
+        return json({ error: "Informe um período válido." }, 400)
+      // O total do período é dividido entre os dias que terminam na data informada.
+      const base = Math.floor(amount / days)
+      const remainder = amount - base * days
+      const end = new Date(`${body.date}T00:00:00Z`)
+      const statements = Array.from({ length: days }, (_, index) => {
+        const day = new Date(end)
+        day.setUTCDate(end.getUTCDate() - (days - 1 - index))
+        return env.DB.prepare(`INSERT INTO commercial_ad_spend(organization_id,spend_date,platform,amount_cents,updated_by)
+          VALUES(?,?,?,?,?) ON CONFLICT(organization_id,spend_date,platform) DO UPDATE SET
+          amount_cents=excluded.amount_cents,updated_by=excluded.updated_by,updated_at=CURRENT_TIMESTAMP`)
+          .bind(auth.organizationId, day.toISOString().slice(0, 10), body.platform, base + (index < remainder ? 1 : 0), auth.userId)
+      })
+      await env.DB.batch(statements)
     } else {
       if (typeof body.month !== "string" || !/^\d{4}-\d{2}$/.test(body.month) || !validDate(`${body.month}-01`))
         return json({ error: "Informe um mês válido." }, 400)

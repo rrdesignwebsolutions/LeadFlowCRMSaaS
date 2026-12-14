@@ -59,9 +59,9 @@ export default function CommercialDashboard({ canEdit }: { canEdit: boolean }) {
     setNotice("")
     try {
       await api(`/api/commercial/${kind}`, { method: "PUT", body: kind === "spend"
-        ? { date: form.get("date"), platform: form.get("platform"), amount }
+        ? { date: form.get("date"), platform: form.get("platform"), amount, days: Number(form.get("days")) }
         : { month: form.get("month"), amount } })
-      setNotice(kind === "spend" ? "Investimento diário salvo." : "Meta mensal salva.")
+      setNotice(kind === "spend" ? "Investimento salvo." : "Meta mensal salva.")
       setRevision((value) => value + 1)
     } catch (e) { setError(errorMessage(e)) } finally { setSaving(false) }
   }
@@ -104,11 +104,12 @@ export default function CommercialDashboard({ canEdit }: { canEdit: boolean }) {
       </details>}
       {canEdit && <div className="grid">
         <form className="form" onSubmit={(event) => void save(event, "spend")}>
-          <h3>Investimento diário</h3>
-          <label>Data<input name="date" type="date" required defaultValue={today()} /></label>
+          <h3>Investimento em anúncios</h3>
+          <label>Período<select name="days" defaultValue="1"><option value="1">1 dia</option><option value="7">7 dias</option><option value="15">15 dias</option><option value="30">30 dias</option></select></label>
+          <label>Data final do período<input name="date" type="date" required defaultValue={today()} /></label>
           <label>Plataforma<select name="platform"><option value="meta_ads">Meta Ads</option><option value="google_ads">Google Ads</option></select></label>
-          <label>Valor do dia (R$)<input name="amount" required inputMode="decimal" placeholder="0,00" /></label>
-          <small className="muted">Salvar substitui o valor já lançado para a mesma data e plataforma.</small>
+          <label>Valor investido no período (R$)<input name="amount" required inputMode="decimal" placeholder="0,00" /></label>
+          <small className="muted">O valor é dividido igualmente entre os dias do período. Salvar substitui os valores já lançados nas mesmas datas e plataforma.</small>
           <button className="button secondary" disabled={saving}>Salvar investimento</button>
         </form>
         <form className="form" onSubmit={(event) => void save(event, "goal")}>

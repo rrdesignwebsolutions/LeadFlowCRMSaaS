@@ -86,6 +86,10 @@ describe("atribuição comercial", () => {
     const result = await (await call("/api/commercial?from=2026-12-01&to=2026-12-31")).json() as { spend: number | null }
     expect(result.spend).toBeNull()
     expect((await call("/api/commercial/spend", "PUT", { date: "2026-02-30", platform: "meta_ads", amount: 5 })).status).toBe(400)
+    expect((await call("/api/commercial/spend", "PUT", { date: "2026-12-10", platform: "meta_ads", amount: 5, days: 3 })).status).toBe(400)
+    expect((await call("/api/commercial/spend", "PUT", { date: "2026-12-07", platform: "meta_ads", amount: 100, days: 7 })).status).toBe(200)
+    expect(db.prepare("SELECT COUNT(*) count,SUM(amount_cents) total,MIN(spend_date) first FROM commercial_ad_spend WHERE organization_id='org'").get())
+      .toMatchObject({ count: 7, total: 10000, first: "2026-12-01" })
     db.close()
   })
 
