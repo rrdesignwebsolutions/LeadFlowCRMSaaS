@@ -302,8 +302,8 @@ export default function Plans({ meRole }: { meRole: string }) {
           <h3>{asaasSandbox ? "Checkout Asaas em testes" : "Cobrança e gestão pelo Asaas"}</h3>
           <p>{asaasSandbox
             ? "Homologação em Sandbox: use exclusivamente dados fictícios e cartões de teste do Asaas."
-            : "Renovações, pagamentos em atraso, cancelamentos, estornos e contestações são sincronizados pelo webhook do Asaas."}</p>
-          {asaasEnabled && isAdmin && <button
+            : "Renovações, pagamentos em atraso, cancelamentos e estornos são atualizados automaticamente na sua conta."}</p>
+          {asaasEnabled && asaasSandbox && isAdmin && <button
             className="button secondary"
             type="button"
             disabled={configuringWebhook}
