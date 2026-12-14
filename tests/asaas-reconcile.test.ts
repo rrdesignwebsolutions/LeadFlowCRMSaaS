@@ -62,6 +62,34 @@ afterEach(() => {
 })
 
 describe("conciliação Asaas em homologação", () => {
+  it("concilia vencimento antecipado com data original confirmada pelo Asaas", async () => {
+    const { db, env, event } = setup()
+    db.exec(`
+      UPDATE asaas_checkout_attempts SET status='completed',checkout_id='checkout-1';
+      INSERT INTO asaas_billing_subscriptions
+        (organization_id,subscription_id,checkout_id,plan,cycle,current_amount_cents)
+        VALUES('org','asaas-sub','checkout-1','pro','monthly',21900);
+    `)
+    let originalDueDate = "2029-12-30"
+    let status = "OVERDUE"
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({
+      id: "payment-1", subscription: "asaas-sub", billingType: "CREDIT_CARD",
+      value: 219, dueDate: "2029-12-30", originalDueDate, status, deleted: false,
+    })))
+    event("overdue", "PAYMENT_OVERDUE", null, null, "asaas-sub", "payment-1")
+    expect(await reconcileAsaasEvent(env, "overdue")).toBe(false)
+    originalDueDate = "2030-01-02"
+    expect(await reconcileAsaasEvent(env, "overdue")).toBe(true)
+    expect(db.prepare("SELECT due_date,paid,paid_through,provider_status FROM asaas_billing_payments").get())
+      .toEqual({ due_date: "2029-12-30", paid: 0, paid_through: "2030-02-02 03:00:00", provider_status: "OVERDUE" })
+    status = "CONFIRMED"
+    event("confirmed", "PAYMENT_CONFIRMED", null, null, "asaas-sub", "payment-1")
+    expect(await reconcileAsaasEvent(env, "confirmed")).toBe(true)
+    expect(db.prepare("SELECT paid,paid_through FROM asaas_billing_payments").get())
+      .toEqual({ paid: 1, paid_through: "2030-02-02 03:00:00" })
+    db.close()
+  })
+
   it("mantém pagamento já gerado no preço anterior após uma troca de plano", async () => {
     const { db, env, event } = setup()
     db.exec(`
@@ -366,6 +394,76 @@ describe("conciliação Asaas em homologação", () => {
     expect((await subscriptionFor(enabled, "org")).status).toBe("expired")
     expect(await reconcileAsaasEvent(enabled, "refund")).toBe(true)
     expect((await subscriptionFor(enabled, "org")).status).toBe("expired")
+    db.close()
+  })
+
+  it("reconcilia estorno após cancelamento e mantém o acesso enquanto o estorno está em processamento", async () => {
+    const { db, env, event } = setup()
+    db.exec(`
+      UPDATE subscriptions SET period_ends_at=datetime('now','-1 second');
+      UPDATE asaas_checkout_attempts SET checkout_id='checkout-1',status='canceled',first_due_date=date('now');
+      INSERT INTO asaas_billing_subscriptions
+        (organization_id,subscription_id,checkout_id,plan,cycle,current_amount_cents,status)
+        VALUES('org','asaas-sub-1','checkout-1','pro','monthly',21900,'DELETED');
+      INSERT INTO asaas_billing_payments
+        (payment_id,subscription_id,due_date,amount_cents,paid,paid_through,provider_status,sync_token)
+        VALUES('pay-1','asaas-sub-1',date('now'),21900,1,datetime('now','+1 month'),'CONFIRMED','previous');
+    `)
+    const due = (db.prepare("SELECT date('now') due").get() as { due: string }).due
+    let status = "REFUND_IN_PROGRESS"
+    vi.stubGlobal("fetch", vi.fn().mockImplementation(() => Promise.resolve(Response.json({
+      id: "pay-1", subscription: "asaas-sub-1", billingType: "CREDIT_CARD", value: 219,
+      dueDate: due, status, deleted: false, chargeback: null,
+      refunds: [{ status: status === "REFUNDED" ? "DONE" : "PENDING", value: 219 }],
+    }))))
+    event("refund-pending", "PAYMENT_REFUND_IN_PROGRESS", null, null, "asaas-sub-1", "pay-1")
+    expect(await reconcileAsaasEvent(env, "refund-pending")).toBe(true)
+    expect((await subscriptionFor(env, "org")).status).toBe("active")
+    expect(db.prepare("SELECT paid FROM asaas_billing_payments").get()).toEqual({ paid: 1 })
+
+    status = "REFUNDED"
+    event("refund-done", "PAYMENT_REFUNDED", null, null, "asaas-sub-1", "pay-1")
+    expect(await reconcileAsaasEvent(env, "refund-done")).toBe(true)
+    expect((await subscriptionFor(env, "org")).status).toBe("expired")
+    expect(db.prepare("SELECT paid FROM asaas_billing_payments").get()).toEqual({ paid: 0 })
+    db.close()
+  })
+
+  it("não reativa assinatura cancelada por evento de atualização atrasado", async () => {
+    const { db, env, event } = setup()
+    db.exec(`
+      INSERT INTO asaas_billing_subscriptions
+        (organization_id,subscription_id,checkout_id,plan,cycle,current_amount_cents,status)
+        VALUES('org','asaas-sub-1','checkout-1','pro','monthly',21900,'DELETED');
+    `)
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({
+      id: "asaas-sub-1", status: "ACTIVE",
+    })))
+    event("late-update", "SUBSCRIPTION_UPDATED", null, null, "asaas-sub-1")
+    expect(await reconcileAsaasEvent(env, "late-update")).toBe(true)
+    expect(db.prepare("SELECT status FROM asaas_billing_subscriptions").get()).toEqual({ status: "DELETED" })
+    db.close()
+  })
+
+  it("não bloqueia o acesso por evento de chargeback anterior a uma reversão confirmada", async () => {
+    const { db, env, event } = setup()
+    db.exec(`
+      UPDATE subscriptions SET period_ends_at=datetime('now','-1 second');
+      UPDATE asaas_checkout_attempts SET checkout_id='checkout-1',status='completed',first_due_date=date('now');
+      INSERT INTO asaas_billing_subscriptions
+        (organization_id,subscription_id,checkout_id,plan,cycle,current_amount_cents)
+        VALUES('org','asaas-sub-1','checkout-1','pro','monthly',21900);
+    `)
+    const due = (db.prepare("SELECT date('now') due").get() as { due: string }).due
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({
+      id: "pay-1", subscription: "asaas-sub-1", billingType: "CREDIT_CARD", value: 219,
+      dueDate: due, status: "CONFIRMED", deleted: false, chargeback: { status: "REVERSED" },
+    })))
+    event("late-chargeback", "PAYMENT_CHARGEBACK_REQUESTED", null, null, "asaas-sub-1", "pay-1")
+    expect(await reconcileAsaasEvent(env, "late-chargeback")).toBe(true)
+    expect((await subscriptionFor(env, "org")).status).toBe("active")
+    expect(db.prepare("SELECT paid,chargeback_status FROM asaas_billing_payments").get())
+      .toEqual({ paid: 1, chargeback_status: "REVERSED" })
     db.close()
   })
 

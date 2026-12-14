@@ -234,10 +234,10 @@ export async function reconcileAsaasEvent(env: Env, eventId: string): Promise<bo
         return false
       await env.DB.batch([
         env.DB.prepare(
-          "UPDATE asaas_billing_subscriptions SET status=? WHERE subscription_id=?",
+          "UPDATE asaas_billing_subscriptions SET status=? WHERE subscription_id=? AND status<>'DELETED'",
         ).bind(subscription.status, event.subscriptionId),
         env.DB.prepare(
-          "UPDATE asaas_public_subscriptions SET status=? WHERE subscription_id=?",
+          "UPDATE asaas_public_subscriptions SET status=? WHERE subscription_id=? AND status<>'DELETED'",
         ).bind(subscription.status, event.subscriptionId),
       ])
     }
@@ -285,7 +285,7 @@ export async function reconcileAsaasEvent(env: Env, eventId: string): Promise<bo
            a.cycle,a.first_due_date firstDueDate,'account' ownerType,s.organization_id organizationId
          FROM asaas_billing_subscriptions s
          JOIN asaas_checkout_attempts a ON a.checkout_id=s.checkout_id
-         WHERE s.subscription_id=? AND a.status='completed'
+         WHERE s.subscription_id=? AND a.status IN ('completed','canceled')
          UNION ALL
          SELECT a.amount_cents amount,a.amount_cents originalAmount,a.cycle,a.first_due_date firstDueDate,'public' ownerType,NULL organizationId
          FROM asaas_public_subscriptions s JOIN asaas_public_checkouts a ON a.reference=s.reference
@@ -321,8 +321,12 @@ export async function reconcileAsaasEvent(env: Env, eventId: string): Promise<bo
         acceptedAmount = earlierGeneratedPayment !== null
       }
       if (!acceptedAmount) return false
-      const through = paidThrough(payment.dueDate, linked.firstDueDate, linked.cycle)
-      if (!through || payment.dueDate < linked.firstDueDate) return false
+      const actualThrough = paidThrough(payment.dueDate, linked.firstDueDate, linked.cycle)
+      const periodDueDate = payment.dueDate < linked.firstDueDate &&
+        payment.originalDueDate === linked.firstDueDate
+        ? linked.firstDueDate : payment.dueDate
+      const through = paidThrough(periodDueDate, linked.firstDueDate, linked.cycle)
+      if (!actualThrough || !through || periodDueDate < linked.firstDueDate) return false
 
       const refunds = payment.refunds
       if (refunds !== undefined && refunds !== null && !Array.isArray(refunds)) return false
@@ -340,18 +344,22 @@ export async function reconcileAsaasEvent(env: Env, eventId: string): Promise<bo
         ? chargeback.status : null
       const hasChargeback = chargeback !== null && chargeback !== undefined &&
         chargebackStatus !== "REVERSED"
+      const paymentsTable = linked.ownerType === "public" ? "asaas_public_payments" : "asaas_billing_payments"
+      const previous = await env.DB.prepare(
+        `SELECT paid FROM ${paymentsTable} WHERE payment_id=? AND subscription_id=?`,
+      ).bind(paymentId, subscriptionId).first<{ paid: number }>()
       const isPaid = !payment.deleted && !fullyRefunded && !hasChargeback &&
-        (payment.status === "CONFIRMED" || payment.status === "RECEIVED")
+        (payment.status === "CONFIRMED" || payment.status === "RECEIVED" ||
+          (payment.status === "REFUND_IN_PROGRESS" && previous?.paid === 1))
       if ((eventType === "PAYMENT_CONFIRMED" || eventType === "PAYMENT_RECEIVED") &&
           ["PENDING", "AWAITING_RISK_ANALYSIS"].includes(payment.status))
         return false
       if (((eventType === "PAYMENT_REFUNDED" && !fullyRefunded) ||
-           eventType === "PAYMENT_CHARGEBACK_REQUESTED" ||
-           eventType === "PAYMENT_CHARGEBACK_DISPUTE" ||
+           ((eventType === "PAYMENT_CHARGEBACK_REQUESTED" ||
+             eventType === "PAYMENT_CHARGEBACK_DISPUTE") && chargebackStatus !== "REVERSED") ||
            eventType === "PAYMENT_DELETED" || eventType === "PAYMENT_RECEIVED_IN_CASH_UNDONE") && isPaid)
         return false
 
-      const paymentsTable = linked.ownerType === "public" ? "asaas_public_payments" : "asaas_billing_payments"
       await env.DB.batch([
         env.DB.prepare(
           `INSERT INTO ${paymentsTable}

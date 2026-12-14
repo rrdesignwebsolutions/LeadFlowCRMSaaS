@@ -264,8 +264,7 @@ export default function SalesPage() {
               </div>
               <div className="sales-trust-row">
                 <span>
-                  <ShieldCheck size={16} /> Pagamento processado pela
-                  pagamento seguro
+                  <ShieldCheck size={16} /> Pagamento processado pelo Asaas
                 </span>
                 <span>
                   <UsersRound size={16} /> Até 5 usuários no Scale
