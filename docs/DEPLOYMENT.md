@@ -1,4 +1,4 @@
-# Implantação e integrações externas
+﻿# Implantação e integrações externas
 
 ## Cloudflare
 
@@ -80,7 +80,7 @@ Uma nova cobrança Pro de teste teve o vencimento forçado no Sandbox. O painel 
 
 Na mesma cobrança, um chargeback foi iniciado no Sandbox: `PAYMENT_CHARGEBACK_REQUESTED` foi recebido e processado, e a cobrança foi registrada como `CHARGEBACK_REQUESTED`, não paga. A organização de teste ainda tinha período gratuito válido, portanto o bloqueio de acesso após seu término não foi homologado nesse cenário. A renovação real no Sandbox e o webhook de produção continuam pendentes de validação.
 
-Em 14/12/2026, a assinatura mensal Pro de teste mostrava a próxima cobrança para 22/01/2027; a geração antecipada não foi confirmada e o D1 de homologação ainda não registrava essa cobrança para a assinatura ativa. A renovação permanece pendente. No painel de produção, a chave de API cadastrada aparecia habilitada, mas isso não comprova que o secret do Worker corresponde a ela. A lista de webhooks de produção estava vazia; em 14/12/2026 o `ASAAS_WEBHOOK_TOKEN` de produção foi rotacionado e o webhook "AV Flow CRM - Produção" foi cadastrado e ativado no painel Asaas (`https://avflowcrm.com.br/api/billing/webhook/asaas`, API v3, envio sequencial, os 21 eventos usados pela conciliação). O endpoint rejeitou token inválido (401) e aceitou o token correto. Ainda não houve evento real em produção; a contratação continua desabilitada até a primeira cobrança real ser conciliada.
+Em 14/12/2026, a assinatura mensal Pro de teste mostrava a próxima cobrança para 22/01/2027; a geração antecipada não foi confirmada e o D1 de homologação ainda não registrava essa cobrança para a assinatura ativa. A renovação permanece pendente. No painel de produção, a chave de API cadastrada aparecia habilitada, mas isso não comprova que o secret do Worker corresponde a ela. A lista de webhooks de produção estava vazia; em 14/12/2026 o `ASAAS_WEBHOOK_TOKEN` de produção foi rotacionado e o webhook "AV Flow CRM - Produção" foi cadastrado e ativado no painel Asaas (`https://avflowcrm.com.br/api/billing/webhook/asaas`, API v3, envio sequencial, os 21 eventos usados pela conciliação). O endpoint rejeitou token inválido (401) e aceitou o token correto. Ainda não houve evento real em produção; a contratação foi habilitada em produção em 14/12/2026; acompanhe a primeira cobrança real nos Logs de Webhooks.
 
 ## Planos e teste
 
