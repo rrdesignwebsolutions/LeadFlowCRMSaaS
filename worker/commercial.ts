@@ -40,7 +40,7 @@ export async function commercialRoutes(request: Request, env: Env, auth: Session
         COALESCE(SUM(CASE WHEN s.source IN ('meta_ads','google_ads') THEN s.amount_cents ELSE 0 END),0) paidCents,
         COALESCE(SUM(s.source IN ('meta_ads','google_ads')),0) paidCount FROM sales s WHERE ${where}`)
         .bind(...values).first<{ count: number; totalCents: number; paidCents: number; paidCount: number }>(),
-      env.DB.prepare(`SELECT s.id,s.amount_cents amountCents,s.sold_at soldAt,s.source,s.model,
+      env.DB.prepare(`SELECT s.id,s.amount_cents amountCents,s.units,s.sold_at soldAt,s.source,s.model,
         u.name seller,c.name contactName,c.phone_e164 phone FROM sales s
         JOIN leads l ON l.id=s.lead_id AND l.organization_id=s.organization_id
         JOIN contacts c ON c.id=l.contact_id AND c.organization_id=l.organization_id
@@ -61,23 +61,26 @@ export async function commercialRoutes(request: Request, env: Env, auth: Session
       env.DB.prepare(`SELECT spend_date date,platform,amount_cents amountCents FROM commercial_ad_spend
         WHERE organization_id=? AND spend_date>=? AND spend_date<=? ORDER BY spend_date DESC,platform LIMIT 200`)
         .bind(auth.organizationId, from, to).all(),
-      env.DB.prepare("SELECT amount_cents amountCents FROM commercial_monthly_goals WHERE organization_id=? AND month=?")
-        .bind(auth.organizationId, from.slice(0, 7)).first<{ amountCents: number }>(),
-      env.DB.prepare("SELECT COALESCE(SUM(amount_cents),0) totalCents FROM sales WHERE organization_id=? AND substr(sold_at,1,7)=?")
-        .bind(auth.organizationId, from.slice(0, 7)).first<{ totalCents: number }>(),
+      env.DB.prepare(`SELECT amount_cents amountCents,units,revenue_enabled revenueEnabled
+        FROM commercial_monthly_goals WHERE organization_id=? AND month=?`)
+        .bind(auth.organizationId, from.slice(0, 7)).first<{ amountCents: number; units: number | null; revenueEnabled: number }>(),
+      env.DB.prepare(`SELECT COALESCE(SUM(amount_cents),0) totalCents,COALESCE(SUM(units),0) unitsSold
+        FROM sales WHERE organization_id=? AND substr(sold_at,1,7)=?`)
+        .bind(auth.organizationId, from.slice(0, 7)).first<{ totalCents: number; unitsSold: number }>(),
     ])
     return json({ totals, sales: sales.results, sellers: sellers.results, sellerPerformance: sellerPerformance.results, models: models.results,
       spend: spend?.count ? spend.totalCents : null, spendEntries: spend?.count ?? 0,
-      spendRows: spendRows.results, goal: goal?.amountCents ?? null, goalRevenue: goalSales?.totalCents ?? 0 })
+      spendRows: spendRows.results, goal: goal?.revenueEnabled ? goal.amountCents : null, goalUnits: goal?.units ?? null,
+      goalRevenue: goalSales?.totalCents ?? 0, goalUnitsSold: goalSales?.unitsSold ?? 0 })
   }
 
   if ((url.pathname === "/api/commercial/spend" || url.pathname === "/api/commercial/goal") && request.method === "PUT") {
     if (auth.role !== "admin" && auth.role !== "manager")
       return json({ error: "Apenas administradores e gerentes podem alterar investimento ou meta." }, 403)
     const body = await request.json<Record<string, unknown>>()
-    const amount = cents(body.amount)
-    if (amount === null) return json({ error: "Informe um valor válido." }, 400)
     if (url.pathname.endsWith("/spend")) {
+      const amount = cents(body.amount)
+      if (amount === null) return json({ error: "Informe um valor válido." }, 400)
       if (typeof body.date !== "string" || !validDate(body.date) || (body.platform !== "meta_ads" && body.platform !== "google_ads"))
         return json({ error: "Informe data e plataforma válidas." }, 400)
       const days = body.days === undefined ? 1 : body.days
@@ -99,10 +102,24 @@ export async function commercialRoutes(request: Request, env: Env, auth: Session
     } else {
       if (typeof body.month !== "string" || !/^\d{4}-\d{2}$/.test(body.month) || !validDate(`${body.month}-01`))
         return json({ error: "Informe um mês válido." }, 400)
-      await env.DB.prepare(`INSERT INTO commercial_monthly_goals(organization_id,month,amount_cents,updated_by)
-        VALUES(?,?,?,?) ON CONFLICT(organization_id,month) DO UPDATE SET
-        amount_cents=excluded.amount_cents,updated_by=excluded.updated_by,updated_at=CURRENT_TIMESTAMP`)
-        .bind(auth.organizationId, body.month, amount, auth.userId).run()
+      const metric = body.metric ?? "revenue"
+      if (metric === "units") {
+        if (typeof body.amount !== "number" || !Number.isInteger(body.amount) || body.amount < 1 || body.amount > 1e6)
+          return json({ error: "Informe uma meta de unidades válida." }, 400)
+        await env.DB.prepare(`INSERT INTO commercial_monthly_goals(organization_id,month,amount_cents,units,revenue_enabled,updated_by)
+          VALUES(?,?,0,?,0,?) ON CONFLICT(organization_id,month) DO UPDATE SET
+          units=excluded.units,updated_by=excluded.updated_by,updated_at=CURRENT_TIMESTAMP`)
+          .bind(auth.organizationId, body.month, body.amount, auth.userId).run()
+      } else if (metric === "revenue") {
+        const amount = cents(body.amount)
+        if (amount === null) return json({ error: "Informe um valor válido." }, 400)
+        await env.DB.prepare(`INSERT INTO commercial_monthly_goals(organization_id,month,amount_cents,units,revenue_enabled,updated_by)
+          VALUES(?,?,?,NULL,1,?) ON CONFLICT(organization_id,month) DO UPDATE SET
+          amount_cents=excluded.amount_cents,revenue_enabled=1,updated_by=excluded.updated_by,updated_at=CURRENT_TIMESTAMP`)
+          .bind(auth.organizationId, body.month, amount, auth.userId).run()
+      } else {
+        return json({ error: "Tipo de meta inválido." }, 400)
+      }
     }
     return json({ ok: true })
   }

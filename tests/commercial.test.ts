@@ -59,21 +59,30 @@ async function setup() {
 describe("atribuição comercial", () => {
   it("registra indicação fora do tráfego pago e calcula totais, filtros, gasto e meta por empresa", async () => {
     const { db, call } = await setup()
-    expect((await call("/api/leads/l1/sale", "POST", { amount: 108000, soldAt: "2026-12-02T12:00:00Z", source: "meta_ads", sellerId: "seller", model: "T10" })).status).toBe(201)
+    expect((await call("/api/leads/l1/sale", "POST", { amount: 108000, units: 2, soldAt: "2026-12-02T12:00:00Z", source: "meta_ads", sellerId: "seller", model: "T10" })).status).toBe(201)
     expect((await call("/api/leads/l2/sale", "POST", { amount: 72000, soldAt: "2026-12-03T12:00:00Z", source: "referral", sellerId: "admin", model: "PIX" })).status).toBe(201)
     expect((await call("/api/commercial/spend", "PUT", { date: "2026-12-03", platform: "meta_ads", amount: 3000 })).status).toBe(200)
     expect((await call("/api/commercial/goal", "PUT", { month: "2026-12", amount: 200000 })).status).toBe(200)
+    expect((await call("/api/commercial/goal", "PUT", { month: "2026-12", metric: "units", amount: 20 })).status).toBe(200)
     const result = await (await call("/api/commercial?from=2026-12-01&to=2026-12-31")).json() as {
-      totals: { count: number; totalCents: number; paidCount: number; paidCents: number }; spend: number; goal: number; goalRevenue: number
+      totals: { count: number; totalCents: number; paidCount: number; paidCents: number }; sales: Array<{ units: number }>; spend: number; goal: number; goalUnits: number; goalRevenue: number; goalUnitsSold: number
     }
     expect(result.totals).toEqual({ count: 2, totalCents: 18000000, paidCount: 1, paidCents: 10800000 })
     expect(result.spend).toBe(300000)
     expect(result.totals.paidCents / result.spend).toBe(36)
     expect(result.goal).toBe(20000000)
+    expect(result.goalUnits).toBe(20)
     expect(result.goalRevenue).toBe(18000000)
+    expect(result.goalUnitsSold).toBe(3)
+    expect(result.sales.map(({ units }) => units).sort()).toEqual([1, 2])
     const filtered = await (await call("/api/commercial?from=2026-12-01&to=2026-12-31&source=referral&seller=admin&model=PIX")).json() as typeof result
     expect(filtered.totals).toEqual({ count: 1, totalCents: 7200000, paidCount: 0, paidCents: 0 })
     expect(filtered.goalRevenue).toBe(18000000)
+    expect((await call("/api/commercial/goal", "PUT", { month: "2027-01", metric: "units", amount: 20 })).status).toBe(200)
+    const unitsOnly = await (await call("/api/commercial?from=2027-01-01&to=2027-01-31")).json() as typeof result
+    expect(unitsOnly.goal).toBeNull()
+    expect(unitsOnly.goalUnits).toBe(20)
+    expect(unitsOnly.goalUnitsSold).toBe(0)
     expect(db.prepare("SELECT source,source_method FROM leads WHERE id='l2'").get()).toMatchObject({ source: "referral", source_method: "manual" })
     expect(db.prepare("SELECT source_method FROM leads WHERE id='l1'").get()).toMatchObject({ source_method: "automatic" })
     db.close()
@@ -87,6 +96,7 @@ describe("atribuição comercial", () => {
     expect(result.spend).toBeNull()
     expect((await call("/api/commercial/spend", "PUT", { date: "2026-02-30", platform: "meta_ads", amount: 5 })).status).toBe(400)
     expect((await call("/api/commercial/spend", "PUT", { date: "2026-12-10", platform: "meta_ads", amount: 5, days: 3 })).status).toBe(400)
+    expect((await call("/api/commercial/goal", "PUT", { month: "2026-12", metric: "units", amount: 2.5 })).status).toBe(400)
     expect((await call("/api/commercial/spend", "PUT", { date: "2026-12-07", platform: "meta_ads", amount: 100, days: 7 })).status).toBe(200)
     expect(db.prepare("SELECT COUNT(*) count,SUM(amount_cents) total,MIN(spend_date) first FROM commercial_ad_spend WHERE organization_id='org'").get())
       .toMatchObject({ count: 7, total: 10000, first: "2026-12-01" })
@@ -95,15 +105,17 @@ describe("atribuição comercial", () => {
 
   it("registra nova venda recorrente sem modificar a origem inicial e sem duplicar uma tentativa repetida", async () => {
     const { db, call } = await setup()
-    const first = { amount: 100, source: "meta_ads", sellerId: "seller", model: "T10", requestKey: "first" }
+    const first = { amount: 100, units: 2, source: "meta_ads", sellerId: "seller", model: "T10", requestKey: "first" }
     expect((await call("/api/leads/l1/sale", "POST", first)).status).toBe(201)
     expect((await call("/api/leads/l1/sale", "POST", first)).status).toBe(200)
     const repeat = { amount: 50, source: "returning_customer", sellerId: "admin", model: "PIX", repeatSale: true, requestKey: "repeat" }
     expect((await call("/api/leads/l1/sale", "POST", repeat)).status).toBe(201)
     expect((await call("/api/leads/l1/sale", "POST", repeat)).status).toBe(200)
     expect((await call("/api/leads/l1/sale", "POST", { ...repeat, amount: 51 })).status).toBe(409)
+    expect((await call("/api/leads/l1/sale", "POST", { ...repeat, units: 2 })).status).toBe(409)
     expect(db.prepare("SELECT source,source_method FROM leads WHERE id='l1'").get()).toMatchObject({ source: "meta_ads", source_method: "automatic" })
     expect(db.prepare("SELECT COUNT(*) count FROM sales WHERE lead_id='l1'").get()).toMatchObject({ count: 2 })
+    expect(db.prepare("SELECT SUM(units) units FROM sales WHERE lead_id='l1'").get()).toMatchObject({ units: 3 })
     expect(db.prepare("SELECT COUNT(*) count FROM lead_status_history WHERE lead_id='l1'").get()).toMatchObject({ count: 1 })
     db.close()
   })

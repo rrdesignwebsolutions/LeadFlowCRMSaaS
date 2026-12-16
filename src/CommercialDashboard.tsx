@@ -5,7 +5,7 @@ import { originLabel, saleOrigins } from "./saleOrigins"
 type Filters = { from: string; to: string; source: string; seller: string; model: string }
 type Data = {
   totals: { count: number; totalCents: number; paidCount: number; paidCents: number }
-  sales: Array<{ id: string; amountCents: number | null; soldAt: string; source: string; model: string | null; seller: string | null; contactName: string | null; phone: string }>
+  sales: Array<{ id: string; amountCents: number | null; units: number; soldAt: string; source: string; model: string | null; seller: string | null; contactName: string | null; phone: string }>
   sellers: Array<{ id: string; name: string }>
   sellerPerformance: Array<{ id: string | null; name: string | null; count: number; totalCents: number }>
   models: Array<{ model: string }>
@@ -13,11 +13,14 @@ type Data = {
   spendEntries: number
   spendRows: Array<{ date: string; platform: string; amountCents: number }>
   goal: number | null
+  goalUnits: number | null
   goalRevenue: number
+  goalUnitsSold: number
 }
 
 const today = () => new Intl.DateTimeFormat("sv-SE", { timeZone: "America/Sao_Paulo", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date())
 const parseAmount = (value: FormDataEntryValue | null) => Number(String(value ?? "").replace(/\./g, "").replace(",", "."))
+type GoalMetric = "revenue" | "units"
 
 export default function CommercialDashboard({ canEdit }: { canEdit: boolean }) {
   const [filters, setFilters] = useState<Filters>(() => {
@@ -29,6 +32,7 @@ export default function CommercialDashboard({ canEdit }: { canEdit: boolean }) {
   const [notice, setNotice] = useState("")
   const [revision, setRevision] = useState(0)
   const [saving, setSaving] = useState(false)
+  const [goalMetric, setGoalMetric] = useState<GoalMetric>("revenue")
 
   useEffect(() => {
     let active = true
@@ -49,9 +53,13 @@ export default function CommercialDashboard({ canEdit }: { canEdit: boolean }) {
   async function save(event: FormEvent<HTMLFormElement>, kind: "spend" | "goal") {
     event.preventDefault()
     const form = new FormData(event.currentTarget)
-    const amount = parseAmount(form.get("amount"))
-    if (!String(form.get("amount") ?? "").trim() || !Number.isFinite(amount) || amount < 0) {
-      setError("Informe um valor válido.")
+    const rawAmount = String(form.get("amount") ?? "").trim()
+    const metric = kind === "goal" ? String(form.get("metric") ?? "revenue") : "revenue"
+    const amount = kind === "goal" && metric === "units" ? Number(rawAmount) : parseAmount(rawAmount)
+    const validAmount = Number.isFinite(amount) && amount >= 0 &&
+      (kind !== "goal" || metric !== "units" || (Number.isSafeInteger(amount) && amount >= 1 && amount <= 1e6))
+    if (!rawAmount || !validAmount) {
+      setError(kind === "goal" && metric === "units" ? "Informe uma quantidade inteira de unidades válida." : "Informe um valor válido.")
       return
     }
     setSaving(true)
@@ -60,8 +68,8 @@ export default function CommercialDashboard({ canEdit }: { canEdit: boolean }) {
     try {
       await api(`/api/commercial/${kind}`, { method: "PUT", body: kind === "spend"
         ? { date: form.get("date"), platform: form.get("platform"), amount, days: Number(form.get("days")) }
-        : { month: form.get("month"), amount } })
-      setNotice(kind === "spend" ? "Investimento salvo." : "Meta mensal salva.")
+        : { month: form.get("month"), metric, amount } })
+      setNotice(kind === "spend" ? "Investimento salvo." : metric === "units" ? "Meta de unidades salva." : "Meta de faturamento salva.")
       setRevision((value) => value + 1)
     } catch (e) { setError(errorMessage(e)) } finally { setSaving(false) }
   }
@@ -72,7 +80,8 @@ export default function CommercialDashboard({ canEdit }: { canEdit: boolean }) {
   const spend = comparable ? data?.spend : null
   const roas = spend && totals ? totals.paidCents / spend : null
   const acquisition = spend != null && totals?.paidCount ? spend / totals.paidCount : null
-  const goalProgress = data?.goal ? Math.round(data.goalRevenue / data.goal * 100) : 0
+  const revenueGoalProgress = data?.goal ? Math.round(data.goalRevenue / data.goal * 100) : 0
+  const unitsGoalProgress = data?.goalUnits ? Math.round(data.goalUnitsSold / data.goalUnits * 100) : 0
 
   return <section className="panel commercial-dashboard" aria-label="Desempenho comercial">
     <div className="panel-title"><div><h2>Desempenho comercial</h2><p>Vendas confirmadas no período selecionado.</p></div></div>
@@ -100,11 +109,21 @@ export default function CommercialDashboard({ canEdit }: { canEdit: boolean }) {
       <section className="commercial-goal" aria-label="Meta mensal da loja">
         <div className="commercial-goal-copy">
           <span>Meta da loja · {filters.from.slice(0, 7)}</span>
-          <strong>{data.goal == null ? "Meta não definida" : `${money(data.goalRevenue)} de ${money(data.goal)}`}</strong>
-          {data.goal != null && <small>{data.goal > 0 ? `${goalProgress}% da meta` : "Defina uma meta maior que zero para acompanhar o progresso"}</small>}
+          {data.goal == null && data.goalUnits == null && <strong>Meta não definida</strong>}
         </div>
-        {data.goal != null && <div className="commercial-goal-track" role="progressbar" aria-valuenow={Math.min(100, goalProgress)} aria-valuemin={0} aria-valuemax={100} aria-label={`${goalProgress}% da meta mensal`}>
-          <span style={{ width: `${Math.min(100, goalProgress)}%` }} />
+        {(data.goal != null || data.goalUnits != null) && <div className="commercial-goal-items">
+          {data.goal != null && <div className="commercial-goal-item">
+            <div className="commercial-goal-item-copy"><strong>Faturamento</strong><span>{money(data.goalRevenue)} de {money(data.goal)} · {revenueGoalProgress}%</span></div>
+            <div className="commercial-goal-track" role="progressbar" aria-valuenow={Math.min(100, revenueGoalProgress)} aria-valuemin={0} aria-valuemax={100} aria-label={`${revenueGoalProgress}% da meta de faturamento`}>
+              <span style={{ width: `${Math.min(100, revenueGoalProgress)}%` }} />
+            </div>
+          </div>}
+          {data.goalUnits != null && <div className="commercial-goal-item">
+            <div className="commercial-goal-item-copy"><strong>Unidades vendidas</strong><span>{data.goalUnitsSold} de {data.goalUnits} unidades · {unitsGoalProgress}%</span></div>
+            <div className="commercial-goal-track" role="progressbar" aria-valuenow={Math.min(100, unitsGoalProgress)} aria-valuemin={0} aria-valuemax={100} aria-label={`${unitsGoalProgress}% da meta de unidades`}>
+              <span style={{ width: `${Math.min(100, unitsGoalProgress)}%` }} />
+            </div>
+          </div>}
         </div>}
       </section>
       {!!data.sellerPerformance.length && <details><summary>Desempenho por vendedor</summary>
@@ -124,7 +143,17 @@ export default function CommercialDashboard({ canEdit }: { canEdit: boolean }) {
         <form className="form" onSubmit={(event) => void save(event, "goal")}>
           <h3>Meta mensal da loja</h3>
           <label>Mês<input name="month" type="month" required defaultValue={filters.from.slice(0, 7)} /></label>
-          <label>Meta de faturamento (R$)<input name="amount" required inputMode="decimal" placeholder="0,00" /></label>
+          <label>Tipo de meta<select name="metric" value={goalMetric} onChange={(event) => setGoalMetric(event.currentTarget.value === "units" ? "units" : "revenue")}>
+            <option value="revenue">Faturamento em reais</option>
+            <option value="units">Unidades vendidas</option>
+          </select></label>
+          <label>{goalMetric === "units" ? "Quantidade de unidades" : "Meta de faturamento (R$)"}
+            <input key={goalMetric} name="amount" required type={goalMetric === "units" ? "number" : "text"}
+              min={goalMetric === "units" ? 1 : undefined} max={goalMetric === "units" ? 1000000 : undefined}
+              step={goalMetric === "units" ? 1 : undefined} inputMode={goalMetric === "units" ? undefined : "decimal"}
+              placeholder={goalMetric === "units" ? "20" : "0,00"} />
+          </label>
+          {goalMetric === "units" && <small className="muted">Acompanhe a quantidade total informada nas vendas registradas no mês.</small>}
           <button className="button secondary" disabled={saving}>Salvar meta</button>
         </form>
       </div>}
@@ -133,8 +162,8 @@ export default function CommercialDashboard({ canEdit }: { canEdit: boolean }) {
       </details>}
       <details><summary>Vendas no período ({totals.count})</summary>
         {totals.count > 500 && <p className="muted">Exibindo as 500 vendas mais recentes; os totais incluem todas.</p>}
-        <div className="table-wrap"><table className="leads-table"><thead><tr><th>Data</th><th>Cliente</th><th>Origem</th><th>Vendedor</th><th>Modelo</th><th>Valor</th></tr></thead>
-          <tbody>{data.sales.map((sale) => <tr key={sale.id}><td>{sale.soldAt.slice(0, 10).split("-").reverse().join("/")}</td><td>{sale.contactName || sale.phone}</td><td>{originLabel(sale.source)}</td><td>{sale.seller || "—"}</td><td>{sale.model || "—"}</td><td>{sale.amountCents == null ? "—" : money(sale.amountCents)}</td></tr>)}</tbody></table></div>
+        <div className="table-wrap"><table className="leads-table"><thead><tr><th>Data</th><th>Cliente</th><th>Origem</th><th>Vendedor</th><th>Modelo</th><th>Unidades</th><th>Valor</th></tr></thead>
+          <tbody>{data.sales.map((sale) => <tr key={sale.id}><td>{sale.soldAt.slice(0, 10).split("-").reverse().join("/")}</td><td>{sale.contactName || sale.phone}</td><td>{originLabel(sale.source)}</td><td>{sale.seller || "—"}</td><td>{sale.model || "—"}</td><td>{sale.units}</td><td>{sale.amountCents == null ? "—" : money(sale.amountCents)}</td></tr>)}</tbody></table></div>
       </details>
     </>}
   </section>

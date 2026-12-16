@@ -1031,9 +1031,9 @@ h3 { font: 700 14px var(--font-display); }
 .commercial-dashboard .metric strong { font-size: clamp(18px, 2vw, 24px); overflow-wrap: anywhere; }
 .commercial-dashboard .metric small { font-size: 11px; line-height: 1.4; }
 .commercial-goal {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(150px, .7fr) minmax(0, 1.3fr);
   align-items: center;
-  justify-content: space-between;
   gap: 22px;
   margin: 0 0 18px;
   padding: 16px 18px;
@@ -1045,7 +1045,13 @@ h3 { font: 700 14px var(--font-display); }
 .commercial-goal-copy > span { color: #64736a; font-size: 12px; font-weight: 600; }
 .commercial-goal-copy strong { font: 700 18px var(--font-display); }
 .commercial-goal-copy small { color: var(--color-muted); font-size: 11px; }
+.commercial-goal-items { display: grid; gap: 14px; }
+.commercial-goal-item { display: grid; gap: 7px; }
+.commercial-goal-item-copy { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+.commercial-goal-item-copy strong { font-size: 12px; }
+.commercial-goal-item-copy span { color: #64736a; font-size: 11px; text-align: right; }
 .commercial-goal-track { width: min(260px, 34%); height: 8px; overflow: hidden; border-radius: 99px; background: #dce9e1; }
+.commercial-goal-item .commercial-goal-track { width: 100%; }
 .commercial-goal-track span { display: block; height: 100%; border-radius: inherit; background: var(--color-brand-600); transition: width .2s ease; }
 .commercial-dashboard details { margin-top: 12px; padding-top: 12px; border-top: 1px solid #edf0ee; }
 .commercial-dashboard details > summary { color: #47544c; font-size: 12px; font-weight: 600; cursor: pointer; }
@@ -1078,6 +1084,8 @@ h3 { font: 700 14px var(--font-display); }
   .commercial-dashboard { padding: 16px; }
   .commercial-metrics { grid-template-columns: 1fr; }
   .commercial-filters { grid-template-columns: 1fr; padding: 13px; }
-  .commercial-goal { align-items: stretch; flex-direction: column; gap: 12px; }
+  .commercial-goal { grid-template-columns: 1fr; gap: 12px; }
+  .commercial-goal-item-copy { align-items: flex-start; flex-direction: column; gap: 3px; }
+  .commercial-goal-item-copy span { text-align: left; }
   .commercial-goal-track { width: 100%; }
 }

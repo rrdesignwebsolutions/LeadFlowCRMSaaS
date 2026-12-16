@@ -91,7 +91,7 @@ function LeadDetail({ lead, onClose, onSaved, onOpenConversation, openingConvers
     const f = Object.fromEntries(new FormData(event.currentTarget)) as Record<string, string>;
     void run(() => api(`/api/leads/${lead.id}/sale`, {
       method: "POST",
-      body: { amount: Number(f.amount.replace(/\./g, "").replace(",", ".")), soldAt: f.soldAt ? `${f.soldAt}T12:00:00.000Z` : undefined, source: f.source, sellerId: f.sellerId, model: f.model, repeatSale: sold, requestKey: saleKey.current },
+      body: { amount: Number(f.amount.replace(/\./g, "").replace(",", ".")), units: Number(f.units), soldAt: f.soldAt ? `${f.soldAt}T12:00:00.000Z` : undefined, source: f.source, sellerId: f.sellerId, model: f.model, repeatSale: sold, requestKey: saleKey.current },
     }));
   }
 
@@ -105,6 +105,7 @@ function LeadDetail({ lead, onClose, onSaved, onOpenConversation, openingConvers
       {selling ? (
         <form className="form" onSubmit={sell}>
           <label>Valor da venda (R$)<input name="amount" required inputMode="decimal" placeholder="1500,00" autoFocus /></label>
+          <label>Unidades vendidas<input name="units" type="number" min="1" max="1000000" step="1" required defaultValue="1" /></label>
           <label>Data da venda<input name="soldAt" type="date" max={new Date().toISOString().slice(0, 10)} defaultValue={new Date().toISOString().slice(0, 10)} /></label>
           <label>Origem desta venda<select name="source" defaultValue={sold ? "returning_customer" : lead.source ?? "unknown"}>{saleOrigins.map(([id, label]) => <option key={id} value={id}>{label}</option>)}</select></label>
           <label>Vendedor<select name="sellerId" required defaultValue=""><option value="">Selecione o vendedor</option>{members?.map((member) => <option key={member.id} value={member.id}>{member.name}</option>)}</select></label>

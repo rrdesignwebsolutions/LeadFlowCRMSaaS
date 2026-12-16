@@ -1397,18 +1397,20 @@ async function api(
 
   if (saleMatch && request.method === "POST") {
     const leadId = saleMatch[1]!,
-      body = await request.json<{ amount?: number; soldAt?: string; source?: string; sellerId?: string; model?: string; repeatSale?: boolean; requestKey?: string }>()
+      body = await request.json<{ amount?: number; units?: number; soldAt?: string; source?: string; sellerId?: string; model?: string; repeatSale?: boolean; requestKey?: string }>()
+    const units = body.units ?? 1
 
     if (body.requestKey !== undefined && (typeof body.requestKey !== "string" || !/^[\w-]{1,100}$/.test(body.requestKey)))
       return json({ error: "Identificador da venda inválido." }, 400)
     if (body.requestKey) {
       const prior = await env.DB.prepare(
-        "SELECT lead_id leadId,amount_cents amountCents,sold_at soldAt,source,seller_id sellerId,model FROM sales WHERE organization_id=? AND request_key=?",
+        "SELECT lead_id leadId,amount_cents amountCents,units,sold_at soldAt,source,seller_id sellerId,model FROM sales WHERE organization_id=? AND request_key=?",
       ).bind(auth.organizationId, body.requestKey).first<{
-        leadId: string; amountCents: number; soldAt: string; source: string; sellerId: string | null; model: string | null
+        leadId: string; amountCents: number; units: number; soldAt: string; source: string; sellerId: string | null; model: string | null
       }>()
       if (prior) {
         const same = prior.leadId === leadId && prior.amountCents === Math.round(Number(body.amount) * 100) &&
+          prior.units === units &&
           (body.soldAt === undefined || prior.soldAt === body.soldAt) &&
           (body.source === undefined || prior.source === body.source) &&
           (body.sellerId === undefined || prior.sellerId === body.sellerId) &&
@@ -1423,6 +1425,9 @@ async function api(
 
     if (!Number.isFinite(amount) || amount < 0 || amount > 1e9)
       return json({ error: "Valor da venda inválido." }, 400)
+
+    if (typeof units !== "number" || !Number.isInteger(units) || units < 1 || units > 1e6)
+      return json({ error: "Informe uma quantidade de unidades válida." }, 400)
 
     if (Number.isNaN(soldAt.getTime()) || soldAt.getTime() > Date.now() + 864e5)
       return json({ error: "Data da venda inválida." }, 400)
@@ -1452,7 +1457,7 @@ async function api(
 
     await env.DB.batch([
       env.DB.prepare(
-        "INSERT INTO sales(id,organization_id,lead_id,amount_cents,sold_at,confirmed_by,source,seller_id,model,request_key) VALUES(?,?,?,?,?,?,?,?,?,?)",
+        "INSERT INTO sales(id,organization_id,lead_id,amount_cents,sold_at,confirmed_by,source,seller_id,model,request_key,units) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
       )
 
         .bind(
@@ -1466,6 +1471,7 @@ async function api(
           sellerId,
           body.model?.trim() || null,
           body.requestKey ?? null,
+          units,
         ),
 
       env.DB.prepare(
