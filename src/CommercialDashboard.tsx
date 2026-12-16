@@ -72,10 +72,11 @@ export default function CommercialDashboard({ canEdit }: { canEdit: boolean }) {
   const spend = comparable ? data?.spend : null
   const roas = spend && totals ? totals.paidCents / spend : null
   const acquisition = spend != null && totals?.paidCount ? spend / totals.paidCount : null
+  const goalProgress = data?.goal ? Math.round(data.goalRevenue / data.goal * 100) : 0
 
-  return <section className="panel" aria-label="Desempenho comercial">
-    <div className="panel-title"><div><h2>Desempenho comercial</h2><p>Vendas confirmadas, por data da venda.</p></div></div>
-    <form key={data ? "loaded" : "loading"} className="form inline" onSubmit={apply}>
+  return <section className="panel commercial-dashboard" aria-label="Desempenho comercial">
+    <div className="panel-title"><div><h2>Desempenho comercial</h2><p>Vendas confirmadas no período selecionado.</p></div></div>
+    <form key={data ? "loaded" : "loading"} className="form commercial-filters" onSubmit={apply} aria-label="Filtros de vendas">
       <label>De<input type="date" name="from" required defaultValue={filters.from} /></label>
       <label>Até<input type="date" name="to" required defaultValue={filters.to} /></label>
       <label>Origem<select name="source" defaultValue={filters.source}><option value="">Todas</option>{saleOrigins.map(([id, label]) => <option key={id} value={id}>{label}</option>)}</select></label>
@@ -87,7 +88,7 @@ export default function CommercialDashboard({ canEdit }: { canEdit: boolean }) {
     {notice && <p role="status">{notice}</p>}
     {!data && !error && <p className="muted">Carregando indicadores...</p>}
     {data && totals && <>
-      <div className="metrics">
+      <div className="metrics commercial-metrics">
         <article className="metric"><span>Faturamento geral</span><strong>{money(totals.totalCents)}</strong><small>{totals.count} vendas</small></article>
         <article className="metric"><span>Tráfego pago</span><strong>{money(totals.paidCents)}</strong><small>{totals.paidCount} vendas · {totals.totalCents ? `${Math.round(totals.paidCents / totals.totalCents * 100)}% da receita` : "sem receita"}</small></article>
         <article className="metric"><span>Outras origens</span><strong>{money(totals.totalCents - totals.paidCents)}</strong><small>{totals.count - totals.paidCount} vendas, incluindo desconhecidas</small></article>
@@ -96,13 +97,21 @@ export default function CommercialDashboard({ canEdit }: { canEdit: boolean }) {
         <article className="metric"><span>ROAS do tráfego pago</span><strong>{roas != null ? `${roas.toFixed(2)}x` : "—"}</strong><small>Receita paga ÷ investimento</small></article>
         <article className="metric"><span>Custo por venda paga</span><strong>{acquisition != null ? money(acquisition) : "—"}</strong><small>Investimento ÷ vendas pagas</small></article>
       </div>
-      <p className="muted">ROAS e custo usam somente os investimentos lançados no período, não valores sincronizados. Complete os lançamentos para obter indicadores confiáveis. Filtros de vendedor ou modelo não dividem o investimento e deixam esses indicadores indisponíveis.</p>
-      <p><strong>Meta da loja ({filters.from.slice(0, 7)}):</strong> {data.goal == null ? "não definida" : `${money(data.goalRevenue)} de ${money(data.goal)}${data.goal > 0 ? ` · ${Math.round(data.goalRevenue / data.goal * 100)}%` : ""}`} <small className="muted">(mês completo, todas as origens e vendedores)</small></p>
+      <section className="commercial-goal" aria-label="Meta mensal da loja">
+        <div className="commercial-goal-copy">
+          <span>Meta da loja · {filters.from.slice(0, 7)}</span>
+          <strong>{data.goal == null ? "Meta não definida" : `${money(data.goalRevenue)} de ${money(data.goal)}`}</strong>
+          {data.goal != null && <small>{data.goal > 0 ? `${goalProgress}% da meta` : "Defina uma meta maior que zero para acompanhar o progresso"}</small>}
+        </div>
+        {data.goal != null && <div className="commercial-goal-track" role="progressbar" aria-valuenow={Math.min(100, goalProgress)} aria-valuemin={0} aria-valuemax={100} aria-label={`${goalProgress}% da meta mensal`}>
+          <span style={{ width: `${Math.min(100, goalProgress)}%` }} />
+        </div>}
+      </section>
       {!!data.sellerPerformance.length && <details><summary>Desempenho por vendedor</summary>
         <div className="table-wrap"><table className="leads-table"><thead><tr><th>Vendedor</th><th>Vendas</th><th>Faturamento</th></tr></thead>
           <tbody>{data.sellerPerformance.map((seller) => <tr key={seller.id ?? "unassigned"}><td>{seller.name || "Não informado"}</td><td>{seller.count}</td><td>{money(seller.totalCents)}</td></tr>)}</tbody></table></div>
       </details>}
-      {canEdit && <div className="grid">
+      {canEdit && <div className="grid commercial-entry-grid">
         <form className="form" onSubmit={(event) => void save(event, "spend")}>
           <h3>Investimento em anúncios</h3>
           <label>Período<select name="days" defaultValue="1"><option value="1">1 dia</option><option value="7">7 dias</option><option value="15">15 dias</option><option value="30">30 dias</option></select></label>
