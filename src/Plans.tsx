@@ -46,7 +46,7 @@ export const plans: Array<{
     name: "Pro",
     price: 21900,
     description: "CRM completo com atendimento humano pelo WhatsApp.",
-    features: ["Tudo do Essencial", "WhatsApp com atendimento humano", "Catálogo de produtos", "Até 3 usuários"],
+    features: ["Tudo do Essencial", "WhatsApp com atendimento humano", "Classificação de leads por IA, sem respostas automáticas", "Catálogo de produtos", "Até 3 usuários"],
     seats: 3,
   },
   {
@@ -266,7 +266,7 @@ export default function Plans({ meRole }: { meRole: string }) {
                 : changingAsaasPlan && currentPlan === plan.id
                   ? "Plano atual"
                   : available.includes(plan.id)
-                    ? (changingAsaasPlan ? `Mudar para ${plan.name}` : asaasSandbox ? "Testar com Asaas" : "Assinar com Asaas")
+                    ? (changingAsaasPlan ? `Mudar para ${plan.name}` : asaasSandbox ? "Testar com Asaas" : "Assinar")
                     : "Indisponível"}
               {available.includes(plan.id) && <ArrowUpRight size={15} />}
             </button>

@@ -80,17 +80,23 @@ describe("checkout Asaas por empresa", () => {
     db.close()
   })
 
-  it("does not reuse or recreate a checkout after its link may have expired", async () => {
+  it("recreates an expired checkout after the user closes the payment window", async () => {
     const { db, env } = setup()
-    const fetchMock = vi.fn().mockResolvedValue(Response.json({
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(Response.json({
       id: "checkout-1", link: "https://sandbox.asaas.com/checkoutSession/show/checkout-1",
-    }))
+      }))
+      .mockResolvedValueOnce(Response.json({
+        id: "checkout-2", link: "https://sandbox.asaas.com/checkoutSession/show/checkout-2",
+      }))
     vi.stubGlobal("fetch", fetchMock)
     await createAccountAsaasCheckout(env, "org", "pro", "monthly")
     db.exec("UPDATE asaas_checkout_attempts SET created_at=datetime('now','-61 minutes')")
-    await expect(createAccountAsaasCheckout(env, "org", "pro", "monthly")).rejects.toThrow(CheckoutUnavailable)
-    expect(fetchMock).toHaveBeenCalledOnce()
-    expect(db.prepare("SELECT COUNT(*) count FROM asaas_checkout_attempts").get()).toEqual({ count: 1 })
+    await expect(createAccountAsaasCheckout(env, "org", "pro", "monthly"))
+      .resolves.toEqual({ checkoutUrl: "https://sandbox.asaas.com/checkoutSession/show/checkout-2" })
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(db.prepare("SELECT status FROM asaas_checkout_attempts ORDER BY status").all())
+      .toEqual([{ status: "expired" }, { status: "ready" }])
     db.close()
   })
 

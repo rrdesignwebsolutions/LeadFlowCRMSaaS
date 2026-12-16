@@ -55,7 +55,7 @@ export async function createAccountAsaasCheckout(
 
   const attemptId = crypto.randomUUID()
   const amount = PLAN_PRICES[plan]!.cents * (cycle === "annual" ? ANNUAL_MONTHS_CHARGED : 1)
-  const reserved = await env.DB.prepare(
+  const reserve = () => env.DB.prepare(
     `INSERT INTO asaas_checkout_attempts
       (id,organization_id,plan,cycle,amount_cents,first_due_date,status)
      SELECT ?,?,?,?,?,?,'creating'
@@ -63,6 +63,7 @@ export async function createAccountAsaasCheckout(
         WHERE organization_id=? AND status IN ('ACTIVE','INACTIVE'))
      ON CONFLICT DO NOTHING`,
   ).bind(attemptId, organizationId, plan, cycle, amount, subscription.firstDueDate, organizationId).run()
+  let reserved = await reserve()
 
   if (!reserved.meta.changes) {
     const existing = await env.DB.prepare(
@@ -74,7 +75,16 @@ export async function createAccountAsaasCheckout(
     if (existing?.status === "ready" && existing.usable === 1 &&
         existing.plan === plan && existing.cycle === cycle && existing.checkoutUrl)
       return { checkoutUrl: existing.checkoutUrl }
-    throw new CheckoutUnavailable("Já existe uma contratação em andamento ou que precisa de revisão.")
+    if (existing?.status === "ready" && existing.usable === 0) {
+      await env.DB.prepare(
+        `UPDATE asaas_checkout_attempts SET status='expired',updated_at=CURRENT_TIMESTAMP
+         WHERE id=? AND status='ready'
+           AND datetime(created_at,'+' || ? || ' minutes')<=CURRENT_TIMESTAMP`,
+      ).bind(existing.id, ASAAS_CHECKOUT_MINUTES).run()
+      reserved = await reserve()
+    }
+    if (!reserved.meta.changes)
+      throw new CheckoutUnavailable("A contratação anterior ainda está sendo processada. Tente novamente em instantes.")
   }
 
   let checkout: { id: string; url: string }
