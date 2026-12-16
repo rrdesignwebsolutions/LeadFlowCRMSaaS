@@ -17,6 +17,7 @@ describe("colunas de leads por nota da IA", () => {
   it("coloca o status Quente na coluna Quentes sem alterar a nota da IA", () => {
     expect(leadCategory({ status: "hot", aiScore: 50 })).toBe("hot")
     expect(leadCategory({ status: "hot", aiScore: null })).toBe("hot")
+    expect(leadCategory({ status: "cold", aiScore: 85 })).toBe("cold")
     expect(leadCategory({ status: "qualified", aiScore: 50 })).toBe("warm")
     expect(leadCategory({ status: "qualified", aiScore: 70 })).toBe("hot")
   })

@@ -204,7 +204,6 @@ function WorkspaceApp() {
   const [loadError, setLoadError] = useState("")
   const [leadsRefreshError, setLeadsRefreshError] = useState("")
   const leadsRequest = useRef(0)
-  const leadsRefreshing = useRef(false)
 
   const [branding, setBranding] = useState<Branding | null>(null)
 
@@ -263,8 +262,6 @@ function WorkspaceApp() {
   }, [updateBranding])
 
   const refreshLeads = useCallback(async () => {
-    if (leadsRefreshing.current) return
-    leadsRefreshing.current = true
     const request = ++leadsRequest.current
     try {
       const result = await api<{ results: Lead[] }>("/api/leads")
@@ -274,8 +271,6 @@ function WorkspaceApp() {
       }
     } catch (e) {
       if (request === leadsRequest.current) setLeadsRefreshError(errorMessage(e))
-    } finally {
-      leadsRefreshing.current = false
     }
   }, [])
 
@@ -922,7 +917,7 @@ function Shell({
               organizationId={me.organizationId}
               leads={leads}
               loadError={loadError || leadsRefreshError}
-              onChanged={reload}
+              onChanged={refreshLeads}
               canImport={me.role === "admin" || me.role === "manager"}
               onOpenConversation={whatsapp ? (conversation) => {
                 go("inbox")

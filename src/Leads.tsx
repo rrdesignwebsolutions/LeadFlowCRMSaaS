@@ -16,7 +16,7 @@ function Modal({ title, onClose, children }: { title: string; onClose: () => voi
   );
 }
 
-function NewLead({ onClose, onSaved }: { onClose: () => void; onSaved: () => void }) {
+function NewLead({ onClose, onSaved }: { onClose: () => void; onSaved: () => Promise<void> | void }) {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -25,7 +25,7 @@ function NewLead({ onClose, onSaved }: { onClose: () => void; onSaved: () => voi
     setError("");
     try {
       await api("/api/leads", { method: "POST", body: Object.fromEntries(new FormData(event.currentTarget)) });
-      onSaved();
+      await onSaved();
       onClose();
     } catch (e) {
       setError(errorMessage(e));
@@ -48,7 +48,7 @@ function NewLead({ onClose, onSaved }: { onClose: () => void; onSaved: () => voi
   );
 }
 
-function LeadDetail({ lead, onClose, onSaved, onOpenConversation, openingConversation, conversationError }: { lead: Lead; onClose: () => void; onSaved: () => void; onOpenConversation?: () => void; openingConversation: boolean; conversationError: string }) {
+function LeadDetail({ lead, onClose, onSaved, onOpenConversation, openingConversation, conversationError }: { lead: Lead; onClose: () => void; onSaved: () => Promise<void> | void; onOpenConversation?: () => void; openingConversation: boolean; conversationError: string }) {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [selling, setSelling] = useState(false);
@@ -69,7 +69,7 @@ function LeadDetail({ lead, onClose, onSaved, onOpenConversation, openingConvers
     setError("");
     try {
       await action();
-      onSaved();
+      await onSaved();
       onClose();
     } catch (e) {
       setError(errorMessage(e));
@@ -144,7 +144,8 @@ export function scoreCategory(score: number | null): "hot" | "warm" | "cold" | "
 }
 
 export function leadCategory(lead: Pick<Lead, "status" | "aiScore">): ReturnType<typeof scoreCategory> {
-  return lead.status === "hot" ? "hot" : scoreCategory(lead.aiScore);
+  if (lead.status === "hot" || lead.status === "cold") return lead.status;
+  return scoreCategory(lead.aiScore);
 }
 
 const scoreColumns = [
@@ -220,7 +221,7 @@ function ScoreBadge({ score, showSource = false }: { score: number | null; showS
   return <span className={`score-badge ${tone}`} title="Probabilidade de compra estimada pela IA (0 a 100)">{showSource ? `Nota da IA: ${score}` : `${score} · ${label}`}</span>;
 }
 
-export default function Leads({ organizationId, leads, loadError, onChanged, canImport, onOpenConversation }: { organizationId: string; leads: Lead[]; loadError: string; onChanged: () => void; canImport: boolean; onOpenConversation?: (conversation: Conversation) => void }) {
+export default function Leads({ organizationId, leads, loadError, onChanged, canImport, onOpenConversation }: { organizationId: string; leads: Lead[]; loadError: string; onChanged: () => Promise<void> | void; canImport: boolean; onOpenConversation?: (conversation: Conversation) => void }) {
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState("all");
   const [sort, setSort] = useState<SortOption[]>(() => readLeadSort(organizationId));
@@ -323,7 +324,7 @@ export default function Leads({ organizationId, leads, loadError, onChanged, can
         body: { contacts },
       });
       setImportMessage(`${result.created} importados · ${result.duplicates} duplicados · ${result.invalid} inválidos.`);
-      onChanged();
+      await onChanged();
     } catch (e) {
       setImportError(errorMessage(e));
     } finally {
