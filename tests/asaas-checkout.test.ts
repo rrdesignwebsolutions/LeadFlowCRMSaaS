@@ -131,6 +131,25 @@ describe("checkout Asaas por empresa", () => {
     db.close()
   })
 
+  it("allows a new checkout after an uncertain result has exceeded the provider expiry", async () => {
+    const { db, env } = setup()
+    vi.spyOn(console, "error").mockImplementation(() => {})
+    const fetchMock = vi.fn()
+      .mockRejectedValueOnce(new Error("network"))
+      .mockResolvedValueOnce(Response.json({
+        id: "checkout-2", link: "https://sandbox.asaas.com/checkoutSession/show/checkout-2",
+      }))
+    vi.stubGlobal("fetch", fetchMock)
+    await expect(createAccountAsaasCheckout(env, "org", "pro", "monthly")).rejects.toThrow(CheckoutUnavailable)
+    db.exec("UPDATE asaas_checkout_attempts SET created_at=datetime('now','-61 minutes')")
+    await expect(createAccountAsaasCheckout(env, "org", "pro", "monthly"))
+      .resolves.toEqual({ checkoutUrl: "https://sandbox.asaas.com/checkoutSession/show/checkout-2" })
+    expect(db.prepare("SELECT status FROM asaas_checkout_attempts ORDER BY status").all())
+      .toEqual([{ status: "expired" }, { status: "ready" }])
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    db.close()
+  })
+
   it("refuses a second subscription and respects the production checkout flag", async () => {
     const { db, env } = setup()
     const fetchMock = vi.fn()

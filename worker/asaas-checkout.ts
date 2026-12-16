@@ -75,10 +75,11 @@ export async function createAccountAsaasCheckout(
     if (existing?.status === "ready" && existing.usable === 1 &&
         existing.plan === plan && existing.cycle === cycle && existing.checkoutUrl)
       return { checkoutUrl: existing.checkoutUrl }
-    if (existing?.status === "ready" && existing.usable === 0) {
+    if (existing && existing.usable === 0 &&
+        ["creating", "ready", "uncertain"].includes(existing.status)) {
       await env.DB.prepare(
         `UPDATE asaas_checkout_attempts SET status='expired',updated_at=CURRENT_TIMESTAMP
-         WHERE id=? AND status='ready'
+         WHERE id=? AND status IN ('creating','ready','uncertain')
            AND datetime(created_at,'+' || ? || ' minutes')<=CURRENT_TIMESTAMP`,
       ).bind(existing.id, ASAAS_CHECKOUT_MINUTES).run()
       reserved = await reserve()
