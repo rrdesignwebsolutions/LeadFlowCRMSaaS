@@ -8,7 +8,7 @@ type AiMode = "off" | "reply" | "classify";
 type LearningReference = { id: string; name: string; status: string };
 type Learning = { profile: string; learnedSamples: number; lastLearnedAt: string | null };
 
-export default function AISettings({ canEdit }: { canEdit: boolean }) {
+export default function AISettings({ canEdit, classificationOnly = false }: { canEdit: boolean; classificationOnly?: boolean }) {
   const [settings, setSettings] = useState<Settings | null>(null);
   const [aiMode, setAiMode] = useState<AiMode>("off");
   const [ready, setReady] = useState(true);
@@ -22,16 +22,16 @@ export default function AISettings({ canEdit }: { canEdit: boolean }) {
 
   const load = useCallback(async () => {
     try {
-      const [s, d] = await Promise.all([
-        api<{
+      const s = await api<{
           settings: Settings;
           serverReady: boolean;
           learning: Learning;
           learningReferenceOptions: LearningReference[];
           suggestedLearningReferenceUserId: string | null;
-        }>("/api/ai/settings"),
-        api<{ results: Doc[] }>("/api/ai/knowledge"),
-      ]);
+        }>("/api/ai/settings");
+      const d = classificationOnly
+        ? { results: [] as Doc[] }
+        : await api<{ results: Doc[] }>("/api/ai/knowledge");
       setSettings(s.settings);
       setAiMode(s.settings.leadClassificationEnabled ? "classify" : s.settings.enabled ? "reply" : "off");
       setReady(s.serverReady);
@@ -42,7 +42,7 @@ export default function AISettings({ canEdit }: { canEdit: boolean }) {
     } catch (e) {
       setError(errorMessage(e));
     }
-  }, []);
+  }, [classificationOnly]);
   useEffect(() => { void load(); }, [load]);
 
   async function save(event: FormEvent<HTMLFormElement>) {
@@ -52,7 +52,9 @@ export default function AISettings({ canEdit }: { canEdit: boolean }) {
     try {
       await api("/api/ai/settings", {
         method: "PUT",
-        body: {
+        body: classificationOnly
+          ? { leadClassificationEnabled: aiMode === "classify" }
+          : {
           enabled: aiMode === "reply",
           leadClassificationEnabled: aiMode === "classify",
           assistantName: form.get("assistantName"),
@@ -133,18 +135,19 @@ export default function AISettings({ canEdit }: { canEdit: boolean }) {
   return (
     <section className="panel spaced">
       <div className="panel-title">
-        <div><h2><Bot size={18} /> Assistente de IA</h2><p>Escolha entre respostas automáticas, classificação silenciosa ou IA desativada.</p></div>
+        <div><h2><Bot size={18} /> {classificationOnly ? "Classificação de leads por IA" : "Assistente de IA"}</h2><p>{classificationOnly ? "Ative a classificação silenciosa dos leads. A IA não responde aos clientes." : "Escolha entre respostas automáticas, classificação silenciosa ou IA desativada."}</p></div>
         <span className={aiMode !== "off" && ready ? "tag" : "tag warning"}>{!ready && aiMode !== "off" ? "Chave pendente" : aiMode === "reply" ? "Respostas automáticas" : aiMode === "classify" ? "Classificação silenciosa" : "Desligado"}</span>
       </div>
       {!ready && <p className="muted">Configure o segredo OPENAI_API_KEY no Worker para ativar respostas ou classificação de leads.</p>}
       <form className="form" onSubmit={save}>
         <fieldset className="form">
           <legend>Modo de uso da IA</legend>
-          <label><span><input type="radio" name="aiMode" value="reply" checked={aiMode === "reply"} onChange={() => setAiMode("reply")} disabled={!canEdit || !ready} /> Responder automaticamente aos clientes</span></label>
+          {!classificationOnly && <label><span><input type="radio" name="aiMode" value="reply" checked={aiMode === "reply"} onChange={() => setAiMode("reply")} disabled={!canEdit || !ready} /> Responder automaticamente aos clientes</span></label>}
           <label><span><input type="radio" name="aiMode" value="classify" checked={aiMode === "classify"} onChange={() => setAiMode("classify")} disabled={!canEdit || !ready} /> Classificar leads sem responder na conversa</span></label>
           <label><span><input type="radio" name="aiMode" value="off" checked={aiMode === "off"} onChange={() => setAiMode("off")} disabled={!canEdit} /> IA desativada</span></label>
           {aiMode === "classify" && <small className="muted">A IA avalia novos contatos em segundo plano. Não envia mensagens nem altera a execução de fluxos ou menus. A análise pode gerar custos de API.</small>}
         </fieldset>
+        {!classificationOnly && <>
         <label>Nome do assistente<input name="assistantName" defaultValue={settings.assistantName} maxLength={60} disabled={!canEdit} /></label>
         <label>Estilo de resposta
           <select name="responseStyle" defaultValue={settings.responseStyle} disabled={!canEdit}>
@@ -256,9 +259,11 @@ export default function AISettings({ canEdit }: { canEdit: boolean }) {
           </span>
           <small className="muted">Quando ativado, mídias recebidas são enviadas à OpenAI para transcrição ou análise visual e podem gerar custos de API. Desativado por padrão.</small>
         </label>
+        </>}
         {canEdit && <button className="button" disabled={busy}>Salvar</button>}
       </form>
 
+      {!classificationOnly && <>
       <div className="panel-title spaced"><div><h2>Base de conhecimento</h2><p>Envie PDFs com catálogo, preços, especificações e fotos (até 10 MB)</p></div></div>
       {canEdit && (
         <label className="button secondary">
@@ -297,6 +302,7 @@ export default function AISettings({ canEdit }: { canEdit: boolean }) {
       <p className="muted">A IA oferece falar com um vendedor quando identifica um lead quente que precisa de ajuda para fechar a compra. Pedidos diretos de atendimento são registrados e encaminhados; a conversa só fica pausada quando uma pessoa assume ou envia uma mensagem manual.</p>
       <p className="muted">Na caixa de entrada, atribua uma conversa a um membro para manter a IA pausada até devolvê-la ao assistente. Ao retomar, a IA tenta responder à última mensagem de texto pendente, respeitando a janela de 24 horas do WhatsApp.</p>
       <p className="muted">Leads interessados sem uma forma de pagamento viável ficam em Pendência financeira, não como Quente. A IA reavalia quando surgir uma alternativa de pagamento.</p>
+      </>}
     </section>
   );
 }

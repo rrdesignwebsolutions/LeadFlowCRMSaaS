@@ -22,7 +22,7 @@ export type Subscription = {
   plan: string
   endsAt: string | null
   daysLeft: number
-  features: { catalog: boolean; channels: boolean; whatsapp: boolean }
+  features: { catalog: boolean; channels: boolean; whatsapp: boolean; leadClassification: boolean }
   seatLimit: number
   overSeatLimit: boolean
 }
@@ -40,6 +40,7 @@ export function planEntitlements(
       catalog: valid && (full || plan === "pro" || plan === "scale"),
       channels: valid && (full || plan === "scale"),
       whatsapp: valid && (full || plan === "pro" || plan === "scale"),
+      leadClassification: valid && (full || plan === "pro" || plan === "scale"),
     },
     seatLimit: full || (valid && plan === "scale") ? 5 : 3,
   }
@@ -142,6 +143,11 @@ export const hasAccess = async (env: Env, organizationId: string) =>
 export const canUseChannels = async (env: Env, organizationId: string) => {
   const subscription = await subscriptionFor(env, organizationId)
   return !subscription.overSeatLimit && subscription.features.channels
+}
+
+export const canUseLeadClassification = async (env: Env, organizationId: string) => {
+  const subscription = await subscriptionFor(env, organizationId)
+  return !subscription.overSeatLimit && subscription.features.leadClassification
 }
 
 export const canUseWhatsApp = async (env: Env, organizationId: string) => {

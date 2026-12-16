@@ -1,5 +1,5 @@
 import type { Env, Session } from "./index"
-import { canUseChannels } from "./billing"
+import { canUseChannels, canUseLeadClassification } from "./billing"
 import { fetchInboundMessageMedia, sendText } from "./whatsapp"
 import { escapeHtml, sendNotificationEmail } from "./verification"
 import { createFinancingOffer } from "./financing-request"
@@ -2632,6 +2632,25 @@ export async function aiRoutes(
 
   if (path === "/api/ai/settings" && request.method === "PUT") {
     const body = await request.json<Record<string, unknown>>()
+    const channelAccess = await canUseChannels(env, org)
+    if (!channelAccess) {
+      if (!(await canUseLeadClassification(env, org)))
+        return json({ error: "Este recurso não está incluído no seu plano." }, 403)
+      if (typeof body.leadClassificationEnabled !== "boolean")
+        return json({ error: "Informe se a classificação silenciosa deve ficar ativada." }, 400)
+      if (body.leadClassificationEnabled && !env.OPENAI_API_KEY)
+        return json(
+          { error: "Configure OPENAI_API_KEY no Worker antes de ativar a classificação silenciosa." },
+          400,
+        )
+      await env.DB.prepare(
+        `INSERT INTO ai_settings(organization_id,enabled,lead_classification_enabled)
+         VALUES(?,0,?) ON CONFLICT(organization_id) DO UPDATE SET
+         enabled=0,lead_classification_enabled=excluded.lead_classification_enabled,
+         updated_at=CURRENT_TIMESTAMP`,
+      ).bind(org, body.leadClassificationEnabled ? 1 : 0).run()
+      return json({ ok: true })
+    }
 
     const name = clip(body.assistantName, 60) ?? "Assistente"
     const instructions =

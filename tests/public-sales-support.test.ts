@@ -458,7 +458,7 @@ describe("cadastro após pagamento", () => {
       JOIN users u ON u.id=m.user_id WHERE u.email='trial@example.test'`).get() as { id: string; status: string; plan: string; days: number }
     expect(row).toMatchObject({ status: "trialing", plan: "starter" })
     expect(row.days).toBeGreaterThan(6.99)
-    expect((await subscriptionFor(env, row.id)).features).toEqual({ catalog: true, channels: true, whatsapp: true })
+    expect((await subscriptionFor(env, row.id)).features).toEqual({ catalog: true, channels: true, whatsapp: true, leadClassification: true })
     db.close()
   })
 
@@ -527,16 +527,18 @@ describe("acesso por plano", () => {
   it("aplica exceção no teste, planos pagos e expiração sem alterar o prazo", async () => {
     const { db, env } = setup()
     const original = db.prepare("SELECT period_ends_at FROM subscriptions WHERE organization_id='org'").get()
-    expect((await subscriptionFor(env, "org")).features).toEqual({ catalog: true, channels: true, whatsapp: true })
+    expect((await subscriptionFor(env, "org")).features).toEqual({ catalog: true, channels: true, whatsapp: true, leadClassification: true })
     db.exec("UPDATE subscriptions SET plan='pro',trial_plan_restricted=1 WHERE organization_id='org'")
-    expect(await subscriptionFor(env, "org")).toMatchObject({ status: "trialing", features: { catalog: true, channels: false, whatsapp: true }, seatLimit: 3 })
+    expect(await subscriptionFor(env, "org")).toMatchObject({ status: "trialing", features: { catalog: true, channels: false, whatsapp: true, leadClassification: true }, seatLimit: 3 })
     expect(db.prepare("SELECT period_ends_at FROM subscriptions WHERE organization_id='org'").get()).toEqual(original)
+    db.exec("UPDATE subscriptions SET status='active' WHERE organization_id='org'")
+    expect(await subscriptionFor(env, "org")).toMatchObject({ features: { channels: false, leadClassification: true } })
     db.exec("UPDATE subscriptions SET status='active',plan='essencial' WHERE organization_id='org'")
-    expect((await subscriptionFor(env, "org")).features).toEqual({ catalog: false, channels: false, whatsapp: false })
+    expect((await subscriptionFor(env, "org")).features).toEqual({ catalog: false, channels: false, whatsapp: false, leadClassification: false })
     db.exec("UPDATE subscriptions SET plan='scale' WHERE organization_id='org'")
-    expect(await subscriptionFor(env, "org")).toMatchObject({ features: { catalog: true, channels: true, whatsapp: true }, seatLimit: 5 })
+    expect(await subscriptionFor(env, "org")).toMatchObject({ features: { catalog: true, channels: true, whatsapp: true, leadClassification: true }, seatLimit: 5 })
     db.exec("UPDATE subscriptions SET period_ends_at=datetime('now','-1 day') WHERE organization_id='org'")
-    expect(await subscriptionFor(env, "org")).toMatchObject({ status: "expired", features: { catalog: false, channels: false, whatsapp: false } })
+    expect(await subscriptionFor(env, "org")).toMatchObject({ status: "expired", features: { catalog: false, channels: false, whatsapp: false, leadClassification: false } })
     db.close()
   })
 
@@ -554,7 +556,8 @@ describe("acesso por plano", () => {
     expect((await call("/api/catalog/products")).status).toBe(200)
     expect((await call("/api/conversations")).status).toBe(200)
     expect((await call("/api/integrations/whatsapp")).status).toBe(200)
-    expect((await call("/api/ai/settings")).status).toBe(403)
+    expect((await call("/api/ai/settings")).status).toBe(200)
+    expect((await call("/api/ai/knowledge")).status).toBe(403)
     expect((await call("/api/workflows")).status).toBe(403)
     expect((await call("/api/gmail")).status).toBe(403)
     expect((await call("/api/widget")).status).toBe(403)
@@ -566,6 +569,24 @@ describe("acesso por plano", () => {
     expect((await call("/api/team")).status).toBe(200)
     db.exec("UPDATE organization_members SET status='disabled' WHERE user_id='u4'")
     expect((await call("/api/dashboard")).status).toBe(200)
+    db.close()
+  })
+
+  it("allows Pro to enable silent lead classification without enabling AI replies", async () => {
+    const { db, env } = setup()
+    const token = "test-session"
+    db.prepare("INSERT INTO sessions(id,user_id,organization_id,token_hash,expires_at) VALUES('session','user','org',?,datetime('now','+1 day'))")
+      .run(await sha256(token))
+    db.exec("UPDATE subscriptions SET status='active',plan='pro' WHERE organization_id='org'")
+    env.OPENAI_API_KEY = "test-key"
+    const response = await worker.fetch(new Request("https://avflowcrm.com.br/api/ai/settings", {
+      method: "PUT",
+      headers: { cookie: `__Host-av_flow_crm_session=${token}`, "content-type": "application/json" },
+      body: JSON.stringify({ enabled: true, leadClassificationEnabled: true }),
+    }), env, { waitUntil() {} } as ExecutionContext)
+    expect(response.status).toBe(200)
+    expect(db.prepare("SELECT enabled,lead_classification_enabled FROM ai_settings WHERE organization_id='org'").get())
+      .toEqual({ enabled: 0, lead_classification_enabled: 1 })
     db.close()
   })
 })

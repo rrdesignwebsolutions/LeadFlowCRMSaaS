@@ -84,7 +84,7 @@ Em 14/12/2026, a assinatura mensal Pro de teste mostrava a próxima cobrança pa
 
 ## Planos e teste
 
-Execute as migrações antes de publicar o Worker. A migração `0045_plan_entitlements.sql` adiciona a opção de limitar um teste ao plano escolhido. Testes normais de 7 dias têm todos os recursos e até 5 usuários. No Essencial, ficam disponíveis CRM e relatórios; no Pro, acrescentam-se catálogo e atendimento humano via WhatsApp; no Scale, também chat do site, e-mail, IA e fluxos. Essencial e Pro permitem 3 usuários ativos, Scale permite 5. Acima do limite, o administrador precisa desativar membros antes de retomar o uso.
+Execute as migrações antes de publicar o Worker. A migração `0045_plan_entitlements.sql` adiciona a opção de limitar um teste ao plano escolhido. Testes normais de 7 dias têm todos os recursos e até 5 usuários. No Essencial, ficam disponíveis CRM e relatórios; no Pro, acrescentam-se catálogo, atendimento humano via WhatsApp e classificação silenciosa de leads por IA (sem respostas automáticas); no Scale, também chat do site, e-mail, assistente de IA e fluxos. Essencial e Pro permitem 3 usuários ativos, Scale permite 5. Acima do limite, o administrador precisa desativar membros antes de retomar o uso.
 
 Para restringir um teste específico, confirme primeiro a identidade e o ID único da empresa; em seguida atualize exclusivamente sua assinatura com `plan='pro'` e `trial_plan_restricted=1`, somente se ainda estiver em teste. Não altere `period_ends_at`: o prazo restante deve ser preservado. A migração não identifica nem modifica clientes automaticamente.
 

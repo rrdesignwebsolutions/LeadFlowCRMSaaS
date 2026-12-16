@@ -1147,11 +1147,13 @@ async function api(
   const path = url.pathname
   const channelRoute = ["/api/ai", "/api/workflows", "/api/widget", "/api/gmail"]
     .some((prefix) => path === prefix || path.startsWith(`${prefix}/`))
+  const classificationSettingsRoute = path === "/api/ai/settings"
   const whatsappRoute = ["/api/conversations", "/api/messages", "/api/integrations/whatsapp", "/api/quick-replies"]
     .some((prefix) => path === prefix || path.startsWith(`${prefix}/`))
     || path === "/api/catalog/send"
   const catalogRoute = path === "/api/catalog" || path.startsWith("/api/catalog/")
-  if ((channelRoute && !subscription.features.channels) ||
+  if ((channelRoute && !subscription.features.channels &&
+       !(classificationSettingsRoute && subscription.features.leadClassification)) ||
       (whatsappRoute && !subscription.features.whatsapp) ||
       (catalogRoute && !subscription.features.catalog))
     return json({ error: "Este recurso não está incluído no seu plano. Consulte os planos disponíveis.", code: "plan_feature_required" }, 403)

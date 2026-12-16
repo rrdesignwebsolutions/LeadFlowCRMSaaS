@@ -23,7 +23,7 @@ function setup() {
     db.exec(readFileSync(join("migrations", file), "utf8"))
   db.exec(`
     INSERT INTO organizations(id,name,slug) VALUES('org','Goo','goo');
-    INSERT INTO subscriptions(id,organization_id,status,plan,period_ends_at) VALUES('sub','org','active','scale',datetime('now','+30 days'));
+    INSERT INTO subscriptions(id,organization_id,status,plan,period_ends_at) VALUES('sub','org','active','pro',datetime('now','+30 days'));
     INSERT INTO contacts(id,organization_id,phone_e164,name)
       VALUES('contact','org','15551234567','Cliente');
     INSERT INTO integrations(id,organization_id,provider)

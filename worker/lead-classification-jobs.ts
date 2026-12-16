@@ -1,5 +1,5 @@
 import type { Env } from "./index"
-import { canUseChannels } from "./billing"
+import { canUseLeadClassification } from "./billing"
 import { classifyLead } from "./ai"
 
 const RETRY_SECONDS = [60, 300, 900, 3600]
@@ -57,7 +57,7 @@ export async function processPendingLeadClassifications(
     }>()
 
     if (!job) return
-    if (!(await canUseChannels(env, job.organizationId))) {
+    if (!(await canUseLeadClassification(env, job.organizationId))) {
       await env.DB.prepare(
         `UPDATE lead_classification_jobs SET status='cancelled',locked_until=NULL,
          error_summary='Recurso indisponível no plano atual.',updated_at=CURRENT_TIMESTAMP

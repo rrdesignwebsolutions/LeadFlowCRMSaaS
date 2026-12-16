@@ -13,6 +13,10 @@ function setup() {
     INSERT INTO organizations(id,name,slug) VALUES('org','GoO','goo');
     INSERT INTO users(id,email,name,password_hash,password_salt)
       VALUES('admin','admin@example.com','Admin','hash','salt');
+    INSERT INTO organization_members(organization_id,user_id,role)
+      VALUES('org','admin','admin');
+    INSERT INTO subscriptions(id,organization_id,status,plan,period_ends_at)
+      VALUES('sub','org','active','scale',datetime('now','+30 days'));
   `)
   const env = {
     OPENAI_API_KEY: "test-key",

@@ -114,6 +114,7 @@ function isMeResponse(value: unknown): value is Me {
     typeof (features as Record<string, unknown>).catalog === "boolean" &&
     typeof (features as Record<string, unknown>).channels === "boolean" &&
     typeof (features as Record<string, unknown>).whatsapp === "boolean" &&
+    typeof (features as Record<string, unknown>).leadClassification === "boolean" &&
     typeof sub.overSeatLimit === "boolean"
   )
 }
@@ -436,11 +437,12 @@ function Shell({
   refreshLeads: () => Promise<void>
   onLogout: () => void
 }) {
-  const { catalog, channels, whatsapp } = me.subscription.features
+  const { catalog, channels, whatsapp, leadClassification } = me.subscription.features
   const canOpen = (next: View) =>
     (!["catalog", "campaigns"].includes(next) || catalog) &&
     (!["inbox", "quick-replies"].includes(next) || whatsapp) &&
-    (!["webchat", "email", "agent", "workflows", "onboarding"].includes(next) || channels)
+    (!["webchat", "email", "workflows", "onboarding"].includes(next) || channels) &&
+    (next !== "agent" || channels || leadClassification)
   const [view, setView] = useState<View>(() => {
     const saved = readWorkspaceView(me.organizationId)
     return canOpen(saved) ? saved : "overview"
@@ -575,7 +577,8 @@ function Shell({
   useEffect(() => {
     if ((!catalog && ["catalog", "campaigns"].includes(view)) ||
         (!whatsapp && ["inbox", "quick-replies"].includes(view)) ||
-        (!channels && ["webchat", "email", "agent", "workflows", "onboarding"].includes(view)))
+        (!channels && ["webchat", "email", "workflows", "onboarding"].includes(view)) ||
+        (!channels && !leadClassification && view === "agent"))
       setView("overview")
   }, [catalog, channels, whatsapp, view])
 
@@ -667,7 +670,7 @@ function Shell({
               onClick={() => go(item.id)}
             >
               <item.icon size={19} />
-              <span>{item.label}</span>
+              <span>{item.id === "agent" && !channels ? "Classificação IA" : item.label}</span>
               {item.id === "leads" && <em>{leads.length}</em>}
               {item.id === "inbox" && unread > 0 && <em>{unread}</em>}
             </button>
@@ -974,12 +977,13 @@ function Shell({
             <>
               <div className="page-heading">
                 <div>
-                  <h1>Agente de IA</h1>
-                  <p>Configure o perfil, as instruções e o treinamento do assistente.</p>
+                  <h1>{channels ? "Agente de IA" : "Classificação de leads por IA"}</h1>
+                  <p>{channels ? "Configure o perfil, as instruções e o treinamento do assistente." : "Ative a classificação silenciosa dos leads; a IA não responde aos clientes."}</p>
                 </div>
               </div>
               <AISettings
                 canEdit={me.role === "admin" || me.role === "manager"}
+                classificationOnly={!channels}
               />
             </>
           )}
