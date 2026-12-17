@@ -677,6 +677,46 @@ describe("WhatsApp coexistence webhooks", () => {
     expect(after).not.toHaveBeenCalled()
   })
 
+  it("does not count a business-originated message delivered through the messages field as unread", async () => {
+    const { env, statements } = database()
+
+    await handleMetaPayload(env, {
+      object: "whatsapp_business_account",
+      entry: [{
+        id: "12345",
+        changes: [{
+          field: "messages",
+          value: {
+            metadata: { phone_number_id: "98765" },
+            messages: [{
+              id: "wamid.business-outbound",
+              from: "15550000000",
+              to: "15551234567",
+              type: "text",
+              text: { body: "Minha resposta" },
+              timestamp: "1700000000",
+            }],
+          },
+        }],
+      }],
+    }, "business-outbound-hash", vi.fn())
+
+    const message = statements.find((statement) =>
+      statement.sql.includes("INSERT OR IGNORE INTO messages"),
+    )
+    expect(message?.args[3]).toBe("outbound")
+    expect(message?.args[5]).toBe("Minha resposta")
+    expect(
+      statements.find((statement) => statement.sql.includes("unread_count=unread_count+?"))
+        ?.args[2],
+    ).toBe(0)
+    expect(
+      statements.some((statement) =>
+        statement.sql.includes("INSERT OR IGNORE INTO whatsapp_processing_jobs"),
+      ),
+    ).toBe(false)
+  })
+
   it("pauses AI when a redelivered app echo matches an existing message", async () => {
     const { env, statements } = database({ conversation_id: "conversation" })
 

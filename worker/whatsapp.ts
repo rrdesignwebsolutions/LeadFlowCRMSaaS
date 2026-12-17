@@ -2225,6 +2225,17 @@ export async function handleMetaPayload(
                     item.errors?.some((error) => error.code === 131060) ===
                       true)
 
+                const businessPhone = integration!.display_phone_number?.replace(/\D/g, "")
+                const messageFrom = item.from?.replace(/\D/g, "")
+                const businessOutbound = !!businessPhone && messageFrom === businessPhone
+                if (businessOutbound && !item.to) {
+                  console.warn("whatsapp_business_message_without_recipient", {
+                    integrationId: integration!.id,
+                    externalId,
+                  })
+                  return
+                }
+
                 const result = await handleInbound(
                   env,
 
@@ -2232,15 +2243,15 @@ export async function handleMetaPayload(
 
                   value,
 
-                  item,
+                  businessOutbound ? { ...item, from: item.to } : item,
 
-                  "inbound",
+                  businessOutbound ? "outbound" : "inbound",
 
-                  true,
+                  !businessOutbound,
 
-                  "customer",
+                  businessOutbound ? "business_app" : "customer",
 
-                  aiEligible && !humanRequest,
+                  aiEligible && !humanRequest && !businessOutbound,
                 )
 
                 if (result.inserted && humanRequest)
