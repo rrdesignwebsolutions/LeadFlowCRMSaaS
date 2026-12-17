@@ -766,6 +766,37 @@ export default function Inbox({
   }
 
   const active = list.find((conversation) => conversation.id === activeId)
+  const activeUnread = active?.unread ?? 0
+  const readInFlight = useRef(new Set<string>())
+
+  useEffect(() => {
+    if (!activeId || activeUnread === 0) return
+
+    const markActiveConversationRead = () => {
+      if (document.hidden || !document.hasFocus() || readInFlight.current.has(activeId)) return
+
+      readInFlight.current.add(activeId)
+      void api(`/api/conversations/${activeId}/read`, { method: "POST" })
+        .then(() => {
+          setList((current) =>
+            current.map((conversation) =>
+              conversation.id === activeId ? { ...conversation, unread: 0 } : conversation,
+            ),
+          )
+          onReadRef.current()
+        })
+        .catch((e) => setError(errorMessage(e)))
+        .finally(() => readInFlight.current.delete(activeId))
+    }
+
+    markActiveConversationRead()
+    window.addEventListener("focus", markActiveConversationRead)
+    document.addEventListener("visibilitychange", markActiveConversationRead)
+    return () => {
+      window.removeEventListener("focus", markActiveConversationRead)
+      document.removeEventListener("visibilitychange", markActiveConversationRead)
+    }
+  }, [activeId, activeUnread, active?.lastMessageAt])
 
   const filtered = list.filter((conversation) =>
     (listFilter === "all" || conversation.unread > 0) &&
