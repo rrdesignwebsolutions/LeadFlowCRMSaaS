@@ -37,6 +37,7 @@ import {
   type Team,
 } from "./api"
 import { displayMessage } from "./messageDisplay"
+import { clipboardImage } from "./inboxClipboard"
 import type { Branding } from "./Branding"
 import { QuickReplyForm, type QuickReply } from "./QuickReplies"
 import {
@@ -1498,12 +1499,24 @@ export default function Inbox({
                     if (!event.repeat && !sending && thread?.windowOpen)
                       event.currentTarget.form?.requestSubmit()
                   }}
+                  onPaste={(event) => {
+                    if (sending || !thread?.windowOpen) return
+                    const pasted = clipboardImage(event.clipboardData.items)
+                    if (!pasted) return
+                    event.preventDefault()
+                    if ("error" in pasted) {
+                      setError(pasted.error)
+                      return
+                    }
+                    setFile(pasted.file)
+                    setError("")
+                  }}
                   placeholder={
                     file
                       ? "Adicione uma legenda (opcional)"
                       : "Digite uma mensagem"
                   }
-                  title="Enter para enviar; Shift+Enter para nova linha"
+                  title="Ctrl+V para colar imagem; Enter para enviar; Shift+Enter para nova linha"
                   maxLength={4096}
                   autoComplete="off"
                   aria-label="Mensagem"
